@@ -23,6 +23,7 @@ Files: Core `Transformation/RefactorCoordinator.swift`, tests with synthetic bac
 UI: explicit scope selection and provider selection; separate consent sheet before any source transmission; render original/replacement and unverified status. Existing ChangeStore previews and confirmation apply/recover transaction.
 - Tests and fixture end-to-end generate → preview → confirm → apply → restore hashes; never modify real user projects in agent tests.
 - Syntax validation hooks must block unverified automatic batch application; no semantic-safe claims from text extraction.
+- Current slice: immutable `SourceTransmissionConsent` binds provider configuration, snapshot and exact selected paths. `RefactorConsentGate` consumes each approval once, before awaiting generation; cancellation is checked before consuming. Tests pin one-shot, unknown ID, invalid/empty scope and candidate → preview → apply → restore on synthetic fixtures. UI application remains blocked until syntax validation is implemented; previews load one bounded original file at a time.
 
 ## Follow-ups
 Git NUL-safe incremental selection, language-aware chunking and compiler validation, retry/backoff/scheduling and persistent per-file checkpoints are required before AI phase completion. This plan does not remove them from final scope.

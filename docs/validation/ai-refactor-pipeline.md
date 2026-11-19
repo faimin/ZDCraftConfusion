@@ -15,3 +15,12 @@ Sequential coordinator consumes explicit scanned paths, revalidates current sour
 - All generation uses synthetic backend and isolated project fixtures; no real source uploads or user project edits.
 - Independent pipeline review found missing aggregate retention budget. Added default 32 MiB total retained replacements; after exhaustion remaining files are not transmitted. Failing aggregate test → fix → **63 tests / 14 suites passed**. Also reject invalid/overflowing limit parameters.
 - Language-aware chunking, syntax/semantic checks, Diff/consent/apply UI, scheduling/retry and Git incremental selection remain unfinished.
+
+## Source consent and side-by-side preview
+
+- Added immutable single-use approval binding scanned project, exact selected paths, provider endpoint/protocol/model. Unknown, duplicate, empty or discarded approvals fail before generation.
+- Full AI panel now offers explicit file selection and a source-transmission confirmation sheet; the confirmed settings are rechecked before reading the provider credential. Candidate/original side-by-side view does not provide an Apply action.
+- Synthetic fixture test verifies generation leaves bytes unchanged, ChangeStore preview matches exact originals/replacements, and explicit test-only apply/restore returns original hashes. No user project modified or source uploaded.
+- `rtk proxy swift test`: **65 tests / 15 suites passed**; release packaging succeeded.
+- UI only build-verified; source consent visual/keyboard/manual validation and real provider generation remain unverified. Independent review in progress. This is not full Diff, compiler validation, or full AI phase completion.
+- Review fixes: preparation epochs prevent old approvals resurfacing after reset; conditional discard cannot remove a newer approval; preview request IDs guard success and failure. Original preview now uses bounded reads plus aggregate retention limits. Core regressions and suspended UI-model reset tests pass: **67 Core + 2 App tests (69 total)**. Reverse preview-completion order test remains to add; manual UI still unverified.

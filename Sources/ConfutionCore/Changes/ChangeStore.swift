@@ -52,10 +52,19 @@ public actor ChangeStore {
         return id
     }
 
-    public func preview(_ changeSet: ChangeSet) throws -> [ChangePreview] {
-        try changeSet.replacements.map { item in
+    public func preview(_ changeSet: ChangeSet, maxFileBytes: Int = 10 * 1024 * 1024, maxTotalBytes: Int = 64 * 1024 * 1024) throws -> [ChangePreview] {
+        guard maxFileBytes > 0, maxFileBytes < Int.max, maxTotalBytes > 0 else { throw ChangeError.invalidJournal }
+        var retained = 0
+        return try changeSet.replacements.map { item in
             let url = try ChangeValidator.file(root: changeSet.projectRoot, relativePath: item.relativePath)
-            let data = try Data(contentsOf: url)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
+            guard data.count <= maxFileBytes, item.replacement.count <= maxFileBytes,
+                  data.count <= maxTotalBytes - retained else { throw ChangeError.invalidJournal }
+            retained += data.count
+            guard item.replacement.count <= maxTotalBytes - retained else { throw ChangeError.invalidJournal }
+            retained += item.replacement.count
             guard FileDigest.sha256(data) == item.expectedOriginalSHA256 else { throw ChangeError.conflict(item.relativePath) }
             return ChangePreview(relativePath: item.relativePath, original: data, replacement: item.replacement)
         }
