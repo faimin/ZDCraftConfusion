@@ -24,6 +24,9 @@ struct WorkbenchView: View {
                 else if selection == .fullRefactor, let snapshot = model.session.snapshot, !model.session.isScanning {
                     RefactorPanelView(snapshot: snapshot, changeStore: model.changes)
                 }
+                else if selection == .incremental, let snapshot = model.session.snapshot, !model.session.isScanning {
+                    IncrementalPanelView(snapshot: snapshot, changeStore: model.changes)
+                }
                 else {
                     ContentUnavailableView((selection ?? .project).title, systemImage: (selection ?? .project).symbol,
                         description: Text("待实现 · 已纳入完整功能计划，当前版本不会执行此操作。"))

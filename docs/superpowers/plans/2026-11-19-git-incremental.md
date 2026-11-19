@@ -17,3 +17,8 @@ Produce explicit changed-file scope for the same source-consent/candidate pipeli
 ## Task 3: Incremental UI
 - Working-tree scope initially: status rows and explicit selection, scan/hash current selected content, confirm source upload as usual. Staged scope and arbitrary selected base need separate blob extraction; remain visibly pending until implemented.
 - Races/refresh invalidate approval; respect source privacy and existing restore mechanism. No blanket claims of incremental parity before all scopes verified.
+
+## Implemented slice and rulings
+- Tasks 1/2 and working-tree UI slice implemented; 87 tests pass plus signed package. Includes source-scope filtering and real temporary Git fixtures.
+- Review finding: status may execute conversion filters. Current fail-closed preflight rejects any configured `filter.*`, including includes, before status. Filters/LFS and submodules still require safe dedicated support; no silent claim of parity. Repository config TOCTOU remains same non-adversarial-local-process assumption as file writes.
+- Current Git snapshot uses latest queried status intersected with prior scan hashes; external source edits require a rescan and are rejected before upload. Staged/base semantics are not implemented.
