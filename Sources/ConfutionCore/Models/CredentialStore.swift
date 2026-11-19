@@ -41,7 +41,7 @@ public actor KeychainCredentialStore: CredentialStore {
     }
 
     public func set(_ credential: String, providerID: UUID) throws {
-        guard !credential.isEmpty, !credential.contains("\r"), !credential.contains("\n") else {
+        guard !credential.isEmpty, !credential.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw ProviderError.missingCredential
         }
         let query = Self.query(providerID: providerID)

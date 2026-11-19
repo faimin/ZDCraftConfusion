@@ -13,7 +13,7 @@ public struct GenerationRequest: Sendable {
     public let input: String
 }
 
-public enum GenerationEvent: Sendable {
+public enum GenerationEvent: Sendable, Equatable {
     case text(String)
     case finished
 }
