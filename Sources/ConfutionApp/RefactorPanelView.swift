@@ -25,8 +25,16 @@ struct RefactorPanelView: View {
                 VStack(alignment: .leading) {
                     Text("候选列表").font(.headline)
                     List(model.candidates, id: \.replacement.relativePath) { candidate in
-                        Button(candidate.replacement.relativePath) {
-                            Task { await model.show(candidate, root: snapshot.root) }
+                        HStack {
+                            Button(candidate.replacement.relativePath) {
+                                Task { await model.show(candidate, root: snapshot.root) }
+                            }
+                            Spacer()
+                            if let result = model.syntaxResults[candidate.replacement.relativePath] {
+                                Text(syntaxLabel(result.status)).font(.caption)
+                            }
+                            Button("检查语法") { Task { await model.validateSyntax(candidate) } }
+                                .disabled(model.busy || model.isValidatingSyntax)
                         }
                     }
                     ForEach(model.failures, id: \.relativePath) { failure in
@@ -37,12 +45,13 @@ struct RefactorPanelView: View {
             HStack {
                 Text("已选 \(model.paths.count) 个文件")
                 Button("审阅发送范围…") { Task { await model.prepare(snapshot) } }
-                    .disabled(model.busy || model.paths.isEmpty || model.providerID == nil)
+                    .disabled(model.busy || model.isValidatingSyntax || model.paths.isEmpty || model.providerID == nil)
                 if model.busy { ProgressView().controlSize(.small); Button("取消生成") { model.reset() } }
+                if model.isValidatingSyntax { ProgressView("检查语法…"); Button("取消检查") { model.reset() } }
             }
             Text(model.status).font(.callout).textSelection(.enabled)
             if let preview = model.preview {
-                Text("\(preview.relativePath) · 语法/行为未验证，不可应用").font(.headline)
+                Text("\(preview.relativePath) · 构建/行为未验证，不可应用").font(.headline)
                 HSplitView {
                     sourcePane("原文", data: preview.original)
                     sourcePane("AI 候选", data: preview.replacement)
@@ -67,6 +76,16 @@ struct RefactorPanelView: View {
                     Button("确认发送并生成候选") { model.confirm(approval) }
                 }
             }.padding(24).frame(width: 660, height: 460)
+        }
+    }
+
+    private func syntaxLabel(_ status: SyntaxValidationStatus) -> String {
+        switch status {
+        case .passed: "仅语法通过"
+        case .failed: "语法失败"
+        case .unsupported: "该语言未支持"
+        case .unavailable: "编译器不可用"
+        case .timedOut: "检查超时"
         }
     }
 

@@ -27,3 +27,8 @@ UI: explicit scope selection and provider selection; separate consent sheet befo
 
 ## Follow-ups
 Git NUL-safe incremental selection, language-aware chunking and compiler validation, retry/backoff/scheduling and persistent per-file checkpoints are required before AI phase completion. This plan does not remove them from final scope.
+
+## Task 4: Swift parse-only validation
+- `SwiftSyntaxValidator` actor: `validate(_ candidate: RefactorCandidate) async throws -> SyntaxValidationResult`; results bind replacement SHA256, distinguish passed/failed/unsupported/unavailable/timedOut. Uses `/usr/bin/xcrun swiftc -frontend -parse` on a fixed private temporary filename, no project build scripts, plugins, arguments or source execution. Output discarded to avoid retaining diagnostics with source text. Limit 1 MiB, timeout 15s, cancel owned process, cleanup private file/directory on all paths.
+- Tests first: real valid Swift; invalid Swift; type-invalid but parse-valid source; non-Swift unsupported; unavailable tool; input limit; precancel; timeout and active cancel synthetic owned process.
+- UI explicit selected-candidate parse button, request freshness/reset guards, no application yet (parse success not semantic safety). Full test suite/build, independent review, commit.

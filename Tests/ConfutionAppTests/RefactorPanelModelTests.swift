@@ -4,6 +4,17 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct RefactorPanelModelTests {
+    @Test func syntaxValidationStoresOnlyMatchingCandidateResult() async throws {
+        let candidate = try RefactorCandidate.extract(output: "struct Valid {}", relativePath: "A.swift", originalSHA256: "hash",
+            provenance: .init(providerID: UUID(), modelID: "m", templateVersion: "v1"))
+        let model = RefactorPanelModel()
+        model.candidates = [candidate]
+        await model.validateSyntax(candidate)
+        #expect(model.syntaxResults["A.swift"]?.status == .passed)
+        #expect(model.syntaxResults["A.swift"]?.replacementSHA256 == FileDigest.sha256(candidate.replacement.replacement))
+        model.reset()
+        #expect(model.syntaxResults.isEmpty)
+    }
     @Test func resetDiscardsSuspendedPreparation() async throws {
         let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost/v1")!, modelID: "m")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

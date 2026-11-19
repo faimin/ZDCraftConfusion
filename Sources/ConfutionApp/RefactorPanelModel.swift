@@ -10,6 +10,8 @@ import ConfutionCore
     var candidates: [RefactorCandidate] = []
     var failures: [RefactorFailure] = []
     var preview: ChangePreview?
+    var syntaxResults: [String: SyntaxValidationResult] = [:]
+    var isValidatingSyntax = false
     var busy = false
     var status = "选择扫描范围和服务商；确认前不会发送源码。"
     private let gate = RefactorConsentGate()
@@ -17,6 +19,8 @@ import ConfutionCore
     private var token = UUID()
     private var preparation = UUID()
     private var previewRequest = UUID()
+    private let syntaxValidator = SwiftSyntaxValidator()
+    private var syntaxOperation: Task<SyntaxValidationResult, Error>?
     private let prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)?
     private let loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])?
 
@@ -46,10 +50,11 @@ import ConfutionCore
     }
 
     func confirm(_ approval: SourceTransmissionConsent) {
-        guard !busy, consent?.id == approval.id else { return }
+        guard !busy, !isValidatingSyntax, consent?.id == approval.id else { return }
         consent = nil
         busy = true
         candidates = []; failures = []; preview = nil
+        syntaxResults = [:]
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -103,9 +108,28 @@ import ConfutionCore
         previewRequest = UUID()
         token = UUID()
         operation?.cancel(); operation = nil
+        syntaxOperation?.cancel(); syntaxOperation = nil
+        syntaxResults = [:]; isValidatingSyntax = false
         busy = false; consent = nil; preview = nil
         candidates = []; failures = []; paths = []
         status = "范围已重置；确认前不会发送源码。"
         if let dismissed { Task { await gate.discard(id: dismissed) } }
+    }
+
+    func validateSyntax(_ candidate: RefactorCandidate) async {
+        guard !busy, !isValidatingSyntax,
+              candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
+        let current = token
+        isValidatingSyntax = true
+        let task = Task { try await syntaxValidator.validate(candidate) }
+        syntaxOperation = task
+        defer { if token == current { isValidatingSyntax = false; syntaxOperation = nil } }
+        do {
+            let result = try await task.value
+            guard token == current else { return }
+            syntaxResults[candidate.replacement.relativePath] = result
+        } catch {
+            if token == current { status = "语法检查已取消或无法完成；未修改文件。" }
+        }
     }
 }

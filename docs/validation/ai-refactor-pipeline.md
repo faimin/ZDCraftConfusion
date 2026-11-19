@@ -24,3 +24,12 @@ Sequential coordinator consumes explicit scanned paths, revalidates current sour
 - `rtk proxy swift test`: **65 tests / 15 suites passed**; release packaging succeeded.
 - UI only build-verified; source consent visual/keyboard/manual validation and real provider generation remain unverified. Independent review in progress. This is not full Diff, compiler validation, or full AI phase completion.
 - Review fixes: preparation epochs prevent old approvals resurfacing after reset; conditional discard cannot remove a newer approval; preview request IDs guard success and failure. Original preview now uses bounded reads plus aggregate retention limits. Core regressions and suspended UI-model reset tests pass: **67 Core + 2 App tests (69 total)**. Reverse preview-completion order test remains to add; manual UI still unverified.
+
+## Swift parse-only validation
+
+- Explicit per-candidate syntax check now invokes `xcrun swiftc -frontend -parse` using a private 0700 directory / 0600 fixed-name source file, at most 1 MiB. No source execution, project build script, custom compiler arguments or macro plugin loading is requested. Compiler diagnostics are discarded rather than saved with source text.
+- UI distinguishes parse passed/failed, unsupported language, unavailable compiler and timeout. Results bind the replacement hash; reset clears results and cancels the owned task. Apply remains unavailable; parse success does not establish type correctness, project build success or behavior preservation.
+- Real compiler tests cover valid Swift, malformed Swift and parse-valid/type-invalid Swift with an unresolved import. Tests also cover unsupported language, absent tool, failing launcher availability, input limit, pre-cancel, timeout, in-flight cancellation, process reaping and temporary source/directory cleanup.
+- Independent review fixed tool-discovery failure classification and aggregate process concurrency. Global permit allows at most one validation/probe at a time; concurrent attempts fail safely rather than queue. Tool probe precedes parsing; later tool disappearance remains a possible generic failure classification.
+- `rtk proxy swift test`: **71 Core + 3 App tests = 74 passed**. Release signed packaging succeeded; `git diff --check` clean. Live GUI interaction remains unverified.
+- Lifecycle fixture initially used 150ms, which could expire before script startup on this machine; changed timeout to 1s. No real user source or cloud service used.
