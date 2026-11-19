@@ -11,7 +11,7 @@ let package = Package(
     targets: [
         .target(name: "ConfutionCore"),
         .executableTarget(name: "ConfutionApp", dependencies: ["ConfutionCore"]),
-        .testTarget(name: "ConfutionCoreTests", dependencies: ["ConfutionCore"])
+        .testTarget(name: "ConfutionCoreTests", dependencies: ["ConfutionCore"], exclude: ["Fixtures"])
     ],
     swiftLanguageModes: [.v6]
 )

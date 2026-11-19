@@ -24,10 +24,12 @@ rtk proxy open dist/Confution.app
 - Core 变更预览/应用/恢复、外部修改冲突检测、备份与 journal、多文件中断恢复；由自动测试验证。
 - UI 不提供演示改写。已有事务可确认恢复；业务变更生成和应用界面仍待后续接入。
 
-待实现：全部 AI 请求与模型发现/推理、全量/增量重构、Swift/OC/Pod/Flutter 专项变换、注入和隐写。相关导航明确标记待实现，不返回假成功。
+- Core AI 接入：非敏感服务配置、Keychain 封装、OpenAI兼容/Anthropic/Gemini/Ollama/LM Studio 请求与流式解析、模型发现、取消与有界响应。已用隔离 fixture 与真实 loopback HTTP 测试，尚未用真实凭据/模型验收。
+
+待实现：AI 配置与连接 UI、真实云端/本地模型验收、全量/增量重构、Swift/OC/Pod/Flutter 专项变换、注入和隐写。相关导航明确标记待实现，不返回假成功。
 
 ## 数据与安全边界
 
-应用数据在 `~/Library/Application Support/ConfutionNative/`。当前只在用户选择后读取项目，无网络调用，不自动下载模型。自动测试只在临时测试目录操作。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
+应用数据在 `~/Library/Application Support/ConfutionNative/`。当前 UI 只在用户选择后读取项目，尚未调用 Core 网络后端，不自动下载模型。网络后端仅访问显式配置端点，拒绝重定向；无凭据阻断云端，不自动回退。自动测试只操作隔离目录、合成输入及 loopback 服务，不发送真实源码。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
 
-设计、完整功能矩阵与后续路线见 `docs/superpowers/`；实际验证见 `docs/validation/foundation.md`。
+设计、完整功能矩阵与后续路线见 `docs/superpowers/`；实际验证见 `docs/validation/foundation.md` 和 `docs/validation/ai-transport.md`。
