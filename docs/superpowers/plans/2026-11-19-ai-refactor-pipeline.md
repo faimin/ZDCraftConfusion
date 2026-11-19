@@ -17,6 +17,7 @@ Files: Core `Transformation/RefactorCoordinator.swift`, tests with synthetic bac
 - Bounded response, require terminal generation event, extract candidates, attach provenance. Source content/prompt excluded from default logs.
 - Tests: two files, mid-stream failure, stale hash blocks network, cancellation stops queue, output limit.
 - Full suite, focused commit. Weighted scheduler and token-aware language chunking separate follow-up.
+- Review fix: aggregate candidate retention defaults to 32 MiB; stop transmitting queued files after budget exhausted. Test three individually bounded files whose combined candidates exceed budget.
 
 ## Task 3: Diff and user application
 UI: explicit scope selection and provider selection; separate consent sheet before any source transmission; render original/replacement and unverified status. Existing ChangeStore previews and confirmation apply/recover transaction.

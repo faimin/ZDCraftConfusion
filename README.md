@@ -25,11 +25,12 @@ rtk proxy open dist/Confution.app
 - UI 不提供演示改写。已有事务可确认恢复；业务变更生成和应用界面仍待后续接入。
 
 - Core AI 接入：非敏感服务配置、Keychain 封装、OpenAI兼容/Anthropic/Gemini/Ollama/LM Studio 请求与流式解析、模型发现、取消与有界响应。已用隔离 fixture 与真实 loopback HTTP 测试，尚未用真实凭据/模型验收。
+- AI 模型界面提供显式配置、查询与合成提示词验证入口；密钥不回填，端点变更不沿用旧凭据。Core 候选生成正在开发，尚未连接项目源码上传或自动应用。
 
-待实现：AI 配置与连接 UI、真实云端/本地模型验收、全量/增量重构、Swift/OC/Pod/Flutter 专项变换、注入和隐写。相关导航明确标记待实现，不返回假成功。
+待实现：真实云端/本地模型验收、全量/增量重构闭环、Swift/OC/Pod/Flutter 专项变换、注入和隐写。未实现业务导航明确标记待实现，不返回假成功。
 
 ## 数据与安全边界
 
-应用数据在 `~/Library/Application Support/ConfutionNative/`。当前 UI 只在用户选择后读取项目，尚未调用 Core 网络后端，不自动下载模型。网络后端仅访问显式配置端点，拒绝重定向；无凭据阻断云端，不自动回退。自动测试只操作隔离目录、合成输入及 loopback 服务，不发送真实源码。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
+应用数据在 `~/Library/Application Support/ConfutionNative/`。当前 UI 仅在点击查询/验证时联系已保存的端点，生成验证只发送固定合成提示词，不发送项目源码，不自动下载模型。网络后端拒绝重定向；无凭据阻断云端，不自动回退。自动测试只操作隔离目录、合成输入及 loopback 服务，不发送真实源码。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
 
 设计、完整功能矩阵与后续路线见 `docs/superpowers/`；实际验证见 `docs/validation/foundation.md` 和 `docs/validation/ai-transport.md`。

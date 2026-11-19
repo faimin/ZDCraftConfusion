@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import ConfutionCore
+
+private actor SyntheticBackend: ModelBackend {
+    var calls = 0
+    let truncated: Bool
+    init(truncated: Bool = false) { self.truncated = truncated }
+    func listModels() -> [ModelDescriptor] { [] }
+    nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                await self.record()
+                continuation.yield(.text("struct Changed {}\n"))
+                if !self.truncated { continuation.yield(.finished) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    private func record() { calls += 1 }
+}
+
+struct RefactorCoordinatorTests {
+    @Test func aggregateBudgetStopsQueueBeforeRetainingExcessOutput() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        for name in ["A.swift", "B.swift", "C.swift"] { try directory.write(name, "original") }
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        let backend = SyntheticBackend()
+        let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift", "B.swift", "C.swift"], backend: backend,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"), maxOutputBytes: 32, maxTotalCandidateBytes: 32)
+        #expect(result.candidates.count == 1)
+        #expect(result.failures.map(\.relativePath) == ["B.swift", "C.swift"])
+        #expect(await backend.calls == 2)
+    }
+    @Test func truncatedAndOversizedOutputsNeverBecomeCandidates() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        for (backend, limit) in [(SyntheticBackend(truncated: true), 1024), (SyntheticBackend(), 4)] {
+            let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: backend,
+                provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"), maxOutputBytes: limit)
+            #expect(result.candidates.isEmpty)
+            #expect(result.failures.count == 1)
+        }
+    }
+
+    @Test func cancelledQueueDoesNotSendSource() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        let backend = SyntheticBackend()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: backend,
+                provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await backend.calls == 0)
+    }
+    @Test func generatesCandidatesWithoutWritingFiles() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let file = try directory.write("A.swift", "struct Original {}\n")
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        let backend = SyntheticBackend()
+        let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: backend,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "refactor-v1"))
+        #expect(result.candidates.count == 1)
+        #expect(result.failures.isEmpty)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "struct Original {}\n")
+        #expect(await backend.calls == 1)
+    }
+
+    @Test func staleSnapshotBlocksSourceTransmission() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        try directory.write("A.swift", "external edit")
+        let backend = SyntheticBackend()
+        let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: backend,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        #expect(result.candidates.isEmpty)
+        #expect(result.failures.map(\.relativePath) == ["A.swift"])
+        #expect(await backend.calls == 0)
+    }
+}
