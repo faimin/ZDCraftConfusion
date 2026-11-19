@@ -1,0 +1,116 @@
+import Foundation
+import Testing
+@testable import ConfutionCore
+
+private enum SimulatedFailure: Error { case interrupted }
+
+func twoFileChange(root: URL) -> ChangeSet {
+    ChangeSet(projectRoot: root, replacements: ["A.swift", "B.swift"].map {
+        FileReplacement(relativePath: $0, expectedOriginalSHA256: FileDigest.sha256(Data("original".utf8)), replacement: Data("changed".utf8))
+    })
+}
+
+struct ChangeRecoveryTests {
+    @Test func brokenTransactionsDoNotHideHealthyRecovery() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let healthy = try await store.apply(changeSet(root: project.url))
+        let corrupt = UUID(), missing = UUID(), future = UUID()
+        try storage.write("\(corrupt)/journal.json", "broken")
+        try storage.write("\(missing)/0.backup", "partial")
+        try storage.write("\(future)/journal.json", "{\"schemaVersion\":999}")
+        #expect(try await store.pendingTransactions() == [healthy])
+        #expect(await store.recoveryDiagnostics.count == 3)
+        try await store.restore(transactionID: healthy)
+        #expect(try String(contentsOf: storage.url.appendingPathComponent("\(corrupt)/journal.json"), encoding: .utf8) == "broken")
+    }
+
+    @Test func sensitiveStorageHasPrivatePermissions() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let source = try project.write("A.swift", "original")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: storage.url.path)
+        let id = try await ChangeStore(storageDirectory: storage.url).apply(changeSet(root: project.url))
+        for (path, expected) in [(storage.url, 0o700), (storage.url.appendingPathComponent("\(id)"), 0o700), (storage.url.appendingPathComponent("\(id)/0.backup"), 0o600), (storage.url.appendingPathComponent("\(id)/journal.json"), 0o600)] {
+            let permissions = try FileManager.default.attributesOfItem(atPath: path.path)[.posixPermissions] as? NSNumber
+            #expect(permissions?.intValue == expected)
+        }
+    }
+    @Test func previewShowsOriginalAndReplacementWithoutWriting() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let file = try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let preview = try await store.preview(changeSet(root: project.url))
+        #expect(preview.first?.original == Data("original".utf8))
+        #expect(preview.first?.replacement == Data("changed".utf8))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "original")
+        let id = try await store.apply(changeSet(root: project.url))
+        let summary = try await store.transactionSummary(id: id)
+        #expect(summary.root.standardizedFileURL.path == project.url.standardizedFileURL.path)
+        #expect(summary.paths == ["A.swift"])
+    }
+    @Test func failureAfterFirstFileIsRecoverable() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let first = try project.write("A.swift", "original")
+        let second = try project.write("B.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url, beforeCommit: { index in
+            if index == 1 { throw SimulatedFailure.interrupted }
+        })
+        await #expect(throws: SimulatedFailure.self) { _ = try await store.apply(twoFileChange(root: project.url)) }
+        #expect(try String(contentsOf: first, encoding: .utf8) == "changed")
+        #expect(try String(contentsOf: second, encoding: .utf8) == "original")
+        let reopened = ChangeStore(storageDirectory: storage.url)
+        let pending = try await reopened.pendingTransactions()
+        #expect(pending.count == 1)
+        let id = try #require(pending.first)
+        try await reopened.restore(transactionID: id)
+        #expect(try String(contentsOf: first, encoding: .utf8) == "original")
+        #expect(try String(contentsOf: second, encoding: .utf8) == "original")
+        #expect(try await reopened.pendingTransactions().isEmpty)
+    }
+
+    @Test func corruptJournalBlocksRestoreWithoutOverwrite() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let file = try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(changeSet(root: project.url))
+        let journal = storage.url.appendingPathComponent("\(id)/journal.json")
+        try Data("corrupt".utf8).write(to: journal)
+        await #expect(throws: (any Error).self) { try await store.restore(transactionID: id) }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "changed")
+        #expect(try String(contentsOf: journal, encoding: .utf8) == "corrupt")
+    }
+
+    @Test func restoreIsIdempotent() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let file = try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(changeSet(root: project.url))
+        try await store.restore(transactionID: id)
+        try await store.restore(transactionID: id)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "original")
+    }
+
+    @Test func interruptedRestoreResumes() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let first = try project.write("A.swift", "original")
+        let second = try project.write("B.swift", "original")
+        let id = try await ChangeStore(storageDirectory: storage.url).apply(twoFileChange(root: project.url))
+        let interrupted = ChangeStore(storageDirectory: storage.url, beforeCommit: { index in
+            if index == 1 { throw SimulatedFailure.interrupted }
+        })
+        await #expect(throws: SimulatedFailure.self) { try await interrupted.restore(transactionID: id) }
+        #expect(try String(contentsOf: first, encoding: .utf8) == "original")
+        #expect(try String(contentsOf: second, encoding: .utf8) == "changed")
+        try await ChangeStore(storageDirectory: storage.url).restore(transactionID: id)
+        #expect(try String(contentsOf: second, encoding: .utf8) == "original")
+    }
+}

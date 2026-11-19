@@ -1,0 +1,33 @@
+# Confution Native
+
+原生 macOS 代码工具工作台。目标是功能等价复刻 Confution 并扩展云端与本机 AI 模型；**目前仅基础阶段，不是完整复刻成品**。
+
+## 环境与运行
+
+- macOS 15+，Apple Silicon 优先；Swift 6+ / Xcode 工具链。
+- 无第三方依赖；Swift 6 严格并发、SwiftUI、Observation、actor、CryptoKit、Swift Testing。
+
+```sh
+rtk proxy swift test
+rtk proxy swift run ConfutionApp
+rtk proxy bash scripts/build-app.sh
+rtk proxy open dist/Confution.app
+```
+
+本地 `.app` 使用 ad-hoc 签名，未公证、未安装到 Applications；不保证其他机器的 Gatekeeper 接受。打包脚本不包含 reference 分析样本。
+
+## 当前真实能力
+
+- 项目目录选择、Swift/OC/Dart 源文件扫描、稳定相对路径、大小与 SHA-256。
+- 默认排除 .git/Pods/build/DerivedData，不跟随符号链接；20,000 源文件、每文件 10 MiB、200,000 总目录项上限。
+- 可取消扫描、持久化任务、事务恢复列表。
+- Core 变更预览/应用/恢复、外部修改冲突检测、备份与 journal、多文件中断恢复；由自动测试验证。
+- UI 不提供演示改写。已有事务可确认恢复；业务变更生成和应用界面仍待后续接入。
+
+待实现：全部 AI 请求与模型发现/推理、全量/增量重构、Swift/OC/Pod/Flutter 专项变换、注入和隐写。相关导航明确标记待实现，不返回假成功。
+
+## 数据与安全边界
+
+应用数据在 `~/Library/Application Support/ConfutionNative/`。当前只在用户选择后读取项目，无网络调用，不自动下载模型。自动测试只在临时测试目录操作。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
+
+设计、完整功能矩阵与后续路线见 `docs/superpowers/`；实际验证见 `docs/validation/foundation.md`。
