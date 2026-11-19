@@ -26,20 +26,20 @@ Interfaces: `ProviderConfiguration` Codable/Sendable/Identifiable，包含 UUID�
 - [ ] RED：持久化 round-trip、损坏/未来版本拒绝覆盖、重复 UUID、远端明文 HTTP、URL 内认证/查询/fragment 均拒绝；仅 loopback 允许 HTTP。
 - [ ] GREEN：校验全部配置后原子保存；缺失返回空列表；拒绝坏文件覆盖。Keychain 查询使用固定应用 service、UUID account，错误仅含 OSStatus；不搜索其他应用凭据。
 - [ ] 凭据测试只验证查询边界与系统状态映射，不自动写用户登录钥匙串；真实 Keychain 联调列为未验证。
-- [ ] `rtk proxy swift test` 全绿，commit `feat(ai): persist providers without secrets`。
+- [x] `rtk proxy swift test` 全绿，commit `feat(ai): persist providers without secrets`（58fe173）。
 
 ## Task 3: 纯协议请求与响应适配
 Files: `Models/AIWireProtocol.swift` 与 `Tests/ConfutionCoreTests/AIWireProtocolTests.swift`。
 Interfaces: `AIWireProtocol.generationRequest(provider:request:credential:) throws -> URLRequest`、`decode(event:kind:) throws -> [GenerationEvent]`；支持 OpenAI兼容、Anthropic、Gemini、Ollama（原生 NDJSON）和 LM Studio（OpenAI兼容）。
 - [ ] RED：五协议端点、认证位置、system/input/model/stream 内容；空凭据云端阻断；无效 JSON、错误事件拒绝；合法文本与终止事件按协议区分，不把截断 EOF 当成功。
 - [ ] GREEN：使用 JSONSerialization 和 URLComponents 构造请求，Gemini key 放 header 不放 URL；不记录密钥/响应正文。
-- [ ] `rtk proxy swift test` 全绿，独立 commit。
+- [x] `rtk proxy swift test` 全绿，独立 commit（cdea65c）。
 
 ## Task 4: 可取消有界 URLSession 后端
 Files: `Models/HTTPModelBackend.swift`、对应测试。
 Interfaces: 实现 `ModelBackend`，URLSession ephemeral、禁止 redirect、限定模型列表与输出大小、消费者终止取消生产任务，协议完成才产生 finished；Ollama NDJSON 使用有界行缓冲。
 - [ ] RED/GREEN：受控 HTTP fixture 验证模型列表、分片响应、HTTP错误、截断、取消和限额；无凭据不联系云端。
-- [ ] 全套测试与打包，记录仅 fixture 验证而非真实云端推理，独立 commit。
+- [x] 全套 51 项测试与打包，记录 URLProtocol 与真实 loopback fixture 验证而非真实云端推理，独立 commit（4da0a9e）。
 
 ## 执行裁定与 Review Focus
 用户要求在当前文件夹连续执行并保留 Git 记录，沿用现有 feature 分支，不另建目录或等待流程确认。
