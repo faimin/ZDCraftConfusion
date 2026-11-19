@@ -33,3 +33,13 @@ Sequential coordinator consumes explicit scanned paths, revalidates current sour
 - Independent review fixed tool-discovery failure classification and aggregate process concurrency. Global permit allows at most one validation/probe at a time; concurrent attempts fail safely rather than queue. Tool probe precedes parsing; later tool disappearance remains a possible generic failure classification.
 - `rtk proxy swift test`: **71 Core + 3 App tests = 74 passed**. Release signed packaging succeeded; `git diff --check` clean. Live GUI interaction remains unverified.
 - Lifecycle fixture initially used 150ms, which could expire before script startup on this machine; changed timeout to 1s. No real user source or cloud service used.
+
+## Explicit single-file application
+
+- `CandidateApplication` checks passed syntax and exact replacement hash, obtains a bounded original/replacement preview, then issues a one-shot confirmation. File hashes and paths are rechecked by ChangeStore before writing; original backup/journal remain recoverable.
+- UI only prepares the currently previewed candidate, requires separate risk acknowledgement and confirmation, and shows exact path and original/replacement hashes. Parse success is not type/build/behavior validation. No automatic batch application or automatic project build commands.
+- Generation/application and recovery share the workbench ChangeStore actor. Committing is not cancelled by generation reset; failures direct users to the existing task/recovery screen.
+- Regression tests: missing/failed/mismatched syntax, no-write preview, dismissal, one-shot application, external modification conflict, exact restoration; UI model test uses a temporary fixture and real parser, verifies missing review/acknowledgement blocks writes.
+- `rtk proxy swift test`: **74 Core + 4 App = 78 passed**. Swift parser UI tests serialized to respect the intentionally exclusive global parser permit. Signed release packaging and `git diff --check` succeeded. Independent review pending; no live GUI/manual acceptance or real user-project modification performed.
+- Independent review found project-root replacement could redirect a confirmed write. Failing substitution test → root canonicalization and device/inode binding fix; substituted root is rejected before calling ChangeStore. Both isolated projects remain untouched. Additional simultaneous-confirmation test permits exactly one transaction.
+- Final suite: **76 Core + 4 App = 80 tests passed**. Root identity check remains a preflight, not a defense against a malicious local TOCTOU attacker (same documented limitation as existing file checks).

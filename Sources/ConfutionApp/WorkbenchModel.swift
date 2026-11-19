@@ -12,7 +12,7 @@ import ConfutionCore
     var errorMessage: String?
     var recoverySelection: TransactionSummary?
     private let jobs: JobStore
-    private let changes: ChangeStore
+    let changes: ChangeStore
 
     init() {
         let base = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")

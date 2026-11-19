@@ -12,6 +12,9 @@ import ConfutionCore
     var preview: ChangePreview?
     var syntaxResults: [String: SyntaxValidationResult] = [:]
     var isValidatingSyntax = false
+    var applicationApproval: CandidateApplicationApproval?
+    var isApplying = false
+    var lastAppliedTransaction: UUID?
     var busy = false
     var status = "选择扫描范围和服务商；确认前不会发送源码。"
     private let gate = RefactorConsentGate()
@@ -20,14 +23,21 @@ import ConfutionCore
     private var preparation = UUID()
     private var previewRequest = UUID()
     private let syntaxValidator = SwiftSyntaxValidator()
+    private let changeStore: ChangeStore
+    private let application: CandidateApplication
+    private var applicationRequest = UUID()
+    private var previewRoot: URL?
     private var syntaxOperation: Task<SyntaxValidationResult, Error>?
     private let prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)?
     private let loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])?
 
     init(prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)? = nil,
-         loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])? = nil) {
+         loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])? = nil,
+         changeStore: ChangeStore = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions"))) {
         self.prepareApproval = prepareApproval
         self.loadPreview = loadPreview
+        self.changeStore = changeStore
+        application = CandidateApplication(store: changeStore)
     }
 
     func loadProviders() async {
@@ -37,7 +47,7 @@ import ConfutionCore
     }
 
     func prepare(_ snapshot: ProjectSnapshot) async {
-        guard !busy, let provider = providers.first(where: { $0.id == providerID }) else { return }
+        guard !busy, !isApplying, let provider = providers.first(where: { $0.id == providerID }) else { return }
         let request = UUID()
         preparation = request
         do {
@@ -50,7 +60,7 @@ import ConfutionCore
     }
 
     func confirm(_ approval: SourceTransmissionConsent) {
-        guard !busy, !isValidatingSyntax, consent?.id == approval.id else { return }
+        guard !busy, !isApplying, !isValidatingSyntax, consent?.id == approval.id else { return }
         consent = nil
         busy = true
         candidates = []; failures = []; preview = nil
@@ -86,16 +96,17 @@ import ConfutionCore
     }
 
     func show(_ candidate: RefactorCandidate, root: URL) async {
+        guard !isApplying else { return }
         let current = token
         let request = UUID()
         previewRequest = request
         do {
-            let store = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions"))
             let items: [ChangePreview]
             if let loadPreview { items = try await loadPreview(candidate, root) }
-            else { items = try await store.preview(.init(projectRoot: root, replacements: [candidate.replacement]), maxFileBytes: 1_048_576) }
+            else { items = try await changeStore.preview(.init(projectRoot: root, replacements: [candidate.replacement]), maxFileBytes: 1_048_576) }
             guard token == current, previewRequest == request else { return }
             preview = items.first
+            previewRoot = root
         } catch {
             guard token == current, previewRequest == request else { return }
             status = "文件已变化或无法读取；请重新扫描。"; preview = nil
@@ -103,6 +114,8 @@ import ConfutionCore
     }
 
     func reset() {
+        guard !isApplying else { return }
+        discardApplication()
         let dismissed = consent?.id
         preparation = UUID()
         previewRequest = UUID()
@@ -111,13 +124,14 @@ import ConfutionCore
         syntaxOperation?.cancel(); syntaxOperation = nil
         syntaxResults = [:]; isValidatingSyntax = false
         busy = false; consent = nil; preview = nil
+        previewRoot = nil
         candidates = []; failures = []; paths = []
         status = "范围已重置；确认前不会发送源码。"
         if let dismissed { Task { await gate.discard(id: dismissed) } }
     }
 
     func validateSyntax(_ candidate: RefactorCandidate) async {
-        guard !busy, !isValidatingSyntax,
+        guard !busy, !isApplying, !isValidatingSyntax,
               candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
         let current = token
         isValidatingSyntax = true
@@ -131,5 +145,43 @@ import ConfutionCore
         } catch {
             if token == current { status = "语法检查已取消或无法完成；未修改文件。" }
         }
+    }
+
+    func prepareApplication(root: URL) async {
+        guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
+              let candidate = candidates.first(where: { $0.replacement.relativePath == preview.relativePath && $0.replacement.replacement == preview.replacement }) else { return }
+        let current = token
+        let request = UUID()
+        applicationRequest = request
+        do {
+            let approval = try await application.prepare(root: root, candidate: candidate, validation: syntaxResults[preview.relativePath])
+            guard token == current, applicationRequest == request else { await application.discard(id: approval.id); return }
+            applicationApproval = approval
+        } catch { if token == current, applicationRequest == request { status = "无法应用：需先通过此候选的语法检查，且原文件不得变化。" } }
+    }
+
+    func discardApplication() {
+        guard !isApplying else { return }
+        applicationRequest = UUID()
+        let id = applicationApproval?.id
+        applicationApproval = nil
+        if let id { Task { await application.discard(id: id) } }
+    }
+
+    func confirmApplication(_ approval: CandidateApplicationApproval, acknowledgesRisk: Bool) async {
+        guard acknowledgesRisk, !busy, !isApplying, !isValidatingSyntax, applicationApproval?.id == approval.id else { return }
+        isApplying = true
+        defer { isApplying = false }
+        let access = approval.root.startAccessingSecurityScopedResource()
+        defer { if access { approval.root.stopAccessingSecurityScopedResource() } }
+        do {
+            let transaction = try await application.confirm(id: approval.id)
+            lastAppliedTransaction = transaction
+            candidates.removeAll { $0.replacement.relativePath == approval.preview.relativePath }
+            syntaxResults[approval.preview.relativePath] = nil
+            preview = nil
+            status = "已应用单文件，事务 \(transaction)。构建/行为未验证；可在任务与恢复中恢复。"
+        } catch { status = "应用失败或发生冲突。请检查任务与恢复中的事务；不会强制覆盖外部修改。" }
+        applicationApproval = nil
     }
 }

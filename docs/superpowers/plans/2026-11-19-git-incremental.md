@@ -1,0 +1,19 @@
+# Git Incremental Selection Implementation Plan
+
+Approved functional design §7/10. Execute inline, synthetic repositories only; no user-history rewriting or remote calls.
+
+## Goal
+Produce explicit changed-file scope for the same source-consent/candidate pipeline. Selection never uploads data automatically or changes Git state. Preserve separate staged/worktree semantics; do not use full working-tree contents while advertising a staged snapshot.
+
+## Task 1: NUL-safe status parsing
+- `GitStatusEntry` with index/worktree status, path, originalPath; `GitStatusParser.parsePorcelainV1(_ data: Data) throws -> [GitStatusEntry]` consumes `git status --porcelain=v1 -z --untracked-files=all` bytes.
+- Tests first: spaces/newlines/tabs/Unicode, rename destination then source ordering, untracked, deletions, conflicts, invalid UTF8/truncated record, invalid status prefix. Cannot represent non-UTF8 filenames as Swift URL safely: explicitly reject, not lossy decode.
+- No naive lines/shell concatenation, bounded record count/path bytes.
+
+## Task 2: Read-only status runner
+- Explicit executable arguments and working directory, no shell; bounded output, timeout/cancel and owned-process cleanup. Disable optional git locks, no fetch/hooks. Paths cannot become options.
+- Real isolated git fixtures exercise staged, unstaged, rename, deletion, untracked and nested project selection. Report binary/deleted/conflicted entries without trying to transform them.
+
+## Task 3: Incremental UI
+- Working-tree scope initially: status rows and explicit selection, scan/hash current selected content, confirm source upload as usual. Staged scope and arbitrary selected base need separate blob extraction; remain visibly pending until implemented.
+- Races/refresh invalidate approval; respect source privacy and existing restore mechanism. No blanket claims of incremental parity before all scopes verified.

@@ -3,7 +3,32 @@ import Testing
 import ConfutionCore
 @testable import ConfutionApp
 
-@MainActor struct RefactorPanelModelTests {
+@Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func applicationRequiresReviewedPreviewAndAcknowledgement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("A.swift")
+        let original = Data("struct Original {}".utf8)
+        try original.write(to: file)
+        let store = ChangeStore(storageDirectory: root.appendingPathComponent("transactions"))
+        let model = RefactorPanelModel(changeStore: store)
+        let candidate = try RefactorCandidate.extract(output: "struct Changed {}", relativePath: "A.swift", originalSHA256: FileDigest.sha256(original),
+            provenance: .init(providerID: UUID(), modelID: "m", templateVersion: "v1"))
+        model.candidates = [candidate]
+        await model.prepareApplication(root: root)
+        #expect(model.applicationApproval == nil)
+        await model.show(candidate, root: root)
+        await model.validateSyntax(candidate)
+        await model.prepareApplication(root: root)
+        let approval = try #require(model.applicationApproval)
+        await model.confirmApplication(approval, acknowledgesRisk: false)
+        #expect(try Data(contentsOf: file) == original)
+        await model.confirmApplication(approval, acknowledgesRisk: true)
+        #expect(try Data(contentsOf: file) == candidate.replacement.replacement)
+        #expect(model.applicationApproval == nil)
+        #expect(model.lastAppliedTransaction != nil)
+    }
     @Test func syntaxValidationStoresOnlyMatchingCandidateResult() async throws {
         let candidate = try RefactorCandidate.extract(output: "struct Valid {}", relativePath: "A.swift", originalSHA256: "hash",
             provenance: .init(providerID: UUID(), modelID: "m", templateVersion: "v1"))

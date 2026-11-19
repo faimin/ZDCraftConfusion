@@ -3,7 +3,12 @@ import ConfutionCore
 
 struct RefactorPanelView: View {
     let snapshot: ProjectSnapshot
-    @State private var model = RefactorPanelModel()
+    @State private var model: RefactorPanelModel
+
+    init(snapshot: ProjectSnapshot, changeStore: ChangeStore) {
+        self.snapshot = snapshot
+        _model = State(initialValue: RefactorPanelModel(changeStore: changeStore))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -51,16 +56,24 @@ struct RefactorPanelView: View {
             }
             Text(model.status).font(.callout).textSelection(.enabled)
             if let preview = model.preview {
-                Text("\(preview.relativePath) · 构建/行为未验证，不可应用").font(.headline)
+                Text("\(preview.relativePath) · 构建/行为未验证").font(.headline)
+                Button("审阅单文件应用…") { Task { await model.prepareApplication(root: snapshot.root) } }
+                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || model.syntaxResults[preview.relativePath]?.status != .passed)
                 HSplitView {
                     sourcePane("原文", data: preview.original)
                     sourcePane("AI 候选", data: preview.replacement)
                 }.frame(minHeight: 180)
             }
         }.padding(20)
+        .disabled(model.isApplying)
         .task { await model.loadProviders() }
         .onDisappear { model.reset() }
         .onChange(of: snapshot) { _, _ in model.reset() }
+        .sheet(item: $model.applicationApproval, onDismiss: { model.discardApplication() }) { approval in
+            CandidateApplicationSheet(approval: approval, committing: model.isApplying,
+                cancel: { model.discardApplication() },
+                confirm: { Task { await model.confirmApplication(approval, acknowledgesRisk: true) } })
+        }
         .sheet(item: $model.consent) { approval in
             VStack(alignment: .leading, spacing: 12) {
                 Text("确认发送项目源码").font(.title2)
@@ -95,6 +108,46 @@ struct RefactorPanelView: View {
             ScrollView([.horizontal, .vertical]) {
                 Text(String(decoding: data, as: UTF8.self))
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CandidateApplicationSheet: View {
+    let approval: CandidateApplicationApproval
+    let committing: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+    @State private var acknowledgesRisk = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("确认应用单文件候选").font(.title2)
+            Text(approval.root.path).textSelection(.enabled)
+            Text(approval.preview.relativePath).font(.headline)
+            Text("原文 SHA-256：\(FileDigest.sha256(approval.preview.original))").font(.caption).textSelection(.enabled)
+            Text("候选 SHA-256：\(FileDigest.sha256(approval.preview.replacement))").font(.caption).textSelection(.enabled)
+            HSplitView {
+                code("原文", data: approval.preview.original)
+                code("将写入的候选", data: approval.preview.replacement)
+            }
+            Toggle("我已审阅此文件，知晓仅语法通过，类型、项目构建与行为未验证；同意备份后写入。", isOn: $acknowledgesRisk)
+            HStack {
+                Button("取消", role: .cancel, action: cancel).disabled(committing)
+                Spacer()
+                if committing { ProgressView("正在提交…") }
+                Button("确认备份并应用", role: .destructive, action: confirm)
+                    .disabled(!acknowledgesRisk || committing)
+            }
+        }.padding(24).frame(width: 820, height: 560)
+        .interactiveDismissDisabled(committing)
+    }
+
+    private func code(_ title: String, data: Data) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).font(.headline)
+            ScrollView([.horizontal, .vertical]) {
+                Text(String(decoding: data, as: UTF8.self)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

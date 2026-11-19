@@ -22,7 +22,7 @@ struct WorkbenchView: View {
                 else if selection == .recovery { recoveryPanel }
                 else if selection == .models { ProviderSettingsView() }
                 else if selection == .fullRefactor, let snapshot = model.session.snapshot, !model.session.isScanning {
-                    RefactorPanelView(snapshot: snapshot)
+                    RefactorPanelView(snapshot: snapshot, changeStore: model.changes)
                 }
                 else {
                     ContentUnavailableView((selection ?? .project).title, systemImage: (selection ?? .project).symbol,
