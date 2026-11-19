@@ -11,6 +11,12 @@ public struct GenerationRequest: Sendable {
     public let modelID: String
     public let systemPrompt: String
     public let input: String
+
+    public init(modelID: String, systemPrompt: String, input: String) {
+        self.modelID = modelID
+        self.systemPrompt = systemPrompt
+        self.input = input
+    }
 }
 
 public enum GenerationEvent: Sendable, Equatable {

@@ -20,6 +20,7 @@ struct WorkbenchView: View {
                 Divider()
                 if selection == .project { projectPanel }
                 else if selection == .recovery { recoveryPanel }
+                else if selection == .models { ProviderSettingsView() }
                 else {
                     ContentUnavailableView((selection ?? .project).title, systemImage: (selection ?? .project).symbol,
                         description: Text("待实现 · 已纳入完整功能计划，当前版本不会执行此操作。"))

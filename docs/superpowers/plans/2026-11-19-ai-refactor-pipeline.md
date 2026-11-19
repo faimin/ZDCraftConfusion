@@ -1,0 +1,27 @@
+# AI Refactor Pipeline Implementation Plan
+
+> Current-session execution, continuous TDD, per-deliverable commits. Implements approved functional design §5/6/10; not a claim of complete language-semantic parity.
+
+## Goal and constraints
+Connect explicitly selected source snapshots to an explicitly selected backend, retain bounded output and provenance, create ChangeSet candidates only. Never apply automatically. Cloud source transmission requires a UI confirmation naming provider, endpoint and exact files. Fixed test prompts are not source authorization. No fallback provider, no automatic retry on malformed code.
+
+## Task 1: Candidate extraction and provenance
+Files: Core `Transformation/RefactorCandidate.swift`, tests.
+- RED: accept plain UTF-8 or a single full fenced code block; reject empty, multiple fences, surrounding prose with fences, NUL, oversized output. Preserve original hash and provider/model/template identity in candidate metadata; do not store full prompt.
+- GREEN: exact-byte replacement candidate. Syntax validation remains separate and defaults unverified; extraction is never advertised as syntax or semantic validation.
+- Full suite, focused commit.
+
+## Task 2: Sequential cancellable generation coordinator
+Files: Core `Transformation/RefactorCoordinator.swift`, tests with synthetic backend.
+- Explicit file list and snapshot hashes consumed; verify current source before sending; no symlink following; only text UTF-8 within budget. Queue sequentially initially (bounded concurrency 1), preserve failures per file and cancellation without apply.
+- Bounded response, require terminal generation event, extract candidates, attach provenance. Source content/prompt excluded from default logs.
+- Tests: two files, mid-stream failure, stale hash blocks network, cancellation stops queue, output limit.
+- Full suite, focused commit. Weighted scheduler and token-aware language chunking separate follow-up.
+
+## Task 3: Diff and user application
+UI: explicit scope selection and provider selection; separate consent sheet before any source transmission; render original/replacement and unverified status. Existing ChangeStore previews and confirmation apply/recover transaction.
+- Tests and fixture end-to-end generate → preview → confirm → apply → restore hashes; never modify real user projects in agent tests.
+- Syntax validation hooks must block unverified automatic batch application; no semantic-safe claims from text extraction.
+
+## Follow-ups
+Git NUL-safe incremental selection, language-aware chunking and compiler validation, retry/backoff/scheduling and persistent per-file checkpoints are required before AI phase completion. This plan does not remove them from final scope.

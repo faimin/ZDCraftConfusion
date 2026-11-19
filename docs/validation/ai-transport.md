@@ -15,3 +15,11 @@
 ## Remaining scope
 
 Native configuration UI, connection status, pagination/capability filtering, scheduler/retry, full/incremental refactor and Diff remain pending. Cloud credentials and model runtimes are not fabricated; no automatic cloud fallback or model download. Pre-cancelled request-count and two-origin credential redirect tests remain review-noted test gaps.
+
+## Settings integration
+
+- Native AI panel added: service editing, SecureField credential replacement, explicit model discovery, explicit fixed synthetic generation probe, cancellation and safe error messages. No automatic connection and no project source included.
+- Manager regression tests cover credential retention on ordinary edits, clearing on endpoint changes, and preventing config save after credential failure.
+- `rtk proxy swift test`: 54 tests / 12 suites passed; `rtk proxy bash scripts/build-app.sh` succeeded.
+- UI compilation/package verified, not yet manually exercised. Keychain live behavior and real provider generation remain unverified.
+- Independent review found endpoint credential rebinding under failed persistence and save/connection cancellation interleaving. Endpoint/protocol changes now stage under a new UUID; old credentials remain isolated (orphan cleanup deferred). Saving cannot be cancelled/unlocked by connection cancellation. Added publication-failure and independent-identity regressions. 56 tests pass. UI interleaving fix is inspected/build-verified, not directly UI-tested.

@@ -45,3 +45,11 @@ Interfaces: 实现 `ModelBackend`，URLSession ephemeral、禁止 redirect、限
 用户要求在当前文件夹连续执行并保留 Git 记录，沿用现有 feature 分支，不另建目录或等待流程确认。
 任务 2 的配置被 3/4 消费；SSEEvent 被 3/4 消费，名称与当前接口一致。
 重点：端点凭据泄漏/重定向、未来 schema、异常大无换行输入、错误或截断流冒充成功、取消后仍发送请求。对应测试归属上述任务；后续 UI 和调度仍不计完成。
+
+## Task 5: 原生配置与显式连接
+Files: Core `Models/ProviderManager.swift`，App `ProviderSettingsView.swift`，对应 manager 测试。
+Interface: `ProviderManager` actor，注入 `ProviderStore` 和 `any CredentialStore`，提供 load/save/credential replacement；配置编辑不允许把旧端点凭据静默用于新端点。UI 使用独立 Observable model，列表与表单，密钥只写 SecureField、不回填，空字段保留已有凭据。
+- [ ] RED：新增与重启、空密钥保留、端点更改清除旧凭据、Keychain 失败不得继续保存配置。
+- [ ] GREEN：配置校验先行；更新使用相同 UUID，改变端点/协议必须先删除旧凭据。错误 UI 仅显示分类文案，不显示底层 URL/响应/令牌。
+- [ ] 显式按钮查询模型（不生成）；另一个带说明的按钮仅发送固定合成提示词验证生成；可取消、限额，取消或配置变化使旧结果失效。任何扫描源码不进入请求。
+- [ ] 测试、构建、独立审阅和 commit。真实凭据不自动读写、不自动联系已有服务。
