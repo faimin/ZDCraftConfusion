@@ -64,13 +64,16 @@ public actor GitStatusReader {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        // Foundation owns child reaping. Never spin waitUntilExit's run loop
+        // from an executor thread during cancellation cleanup.
+        process.terminationHandler = { _ in }
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"]
         let handle = pipe.fileHandleForReading
         let descriptor = handle.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw GitReadError.unavailable }
         defer {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             try? handle.close()
             try? pipe.fileHandleForWriting.close()
         }
