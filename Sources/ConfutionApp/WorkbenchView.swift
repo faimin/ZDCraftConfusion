@@ -116,6 +116,15 @@ struct WorkbenchView: View {
             Text("本阶段不生成或应用演示变更。已有事务可查看文件范围并确认恢复；完整变更预览将在 AI 和语言工具接入后开放。")
                 .foregroundStyle(.secondary)
             Button("刷新事务列表") { Task { await model.refreshRecovery() } }
+            Text("持久任务历史").font(.headline)
+            List(model.history) { job in
+                HStack {
+                    Text(job.projectRoot.lastPathComponent)
+                    Spacer()
+                    Text(job.status.rawValue).foregroundStyle(.secondary)
+                }
+            }
+            Text("可恢复事务").font(.headline)
             List(model.transactions, id: \.self) { id in
                 Button(id.uuidString) { Task { await model.selectRecovery(id) } }
                     .font(.system(.caption, design: .monospaced))

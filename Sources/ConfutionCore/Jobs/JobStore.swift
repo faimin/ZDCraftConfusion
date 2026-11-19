@@ -21,6 +21,7 @@ public actor JobStore {
     }
 
     private let directory: URL
+    public private(set) var diagnostics: [String] = []
 
     public init(directory: URL) {
         self.directory = directory
@@ -43,6 +44,20 @@ public actor JobStore {
         let decoder = JSONDecoder()
         let header = try decoder.decode(Header.self, from: data)
         guard header.schemaVersion == 1 else { throw StorageError.unsupportedSchema(header.schemaVersion) }
-        return try decoder.decode(Envelope.self, from: data).record
+        let record = try decoder.decode(Envelope.self, from: data).record
+        guard record.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return record
+    }
+
+    public func history() throws -> [JobRecord] {
+        diagnostics = []
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        var records: [JobRecord] = []
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+            do { records.append(try load(id: id)) }
+            catch { diagnostics.append("\(id): \(error.localizedDescription)") }
+        }
+        return records.sorted { $0.updatedAt == $1.updatedAt ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt }
     }
 }

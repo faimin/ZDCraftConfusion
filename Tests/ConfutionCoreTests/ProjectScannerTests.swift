@@ -3,6 +3,15 @@ import Testing
 @testable import ConfutionCore
 
 struct ProjectScannerTests {
+    @Test func skipsExternalDirectorySymlinks() async throws {
+        let directory = try TestDirectory(), external = try TestDirectory()
+        defer { directory.remove(); external.remove() }
+        try external.write("Hidden.swift", "private source")
+        try FileManager.default.createSymbolicLink(at: directory.url.appendingPathComponent("External"), withDestinationURL: external.url)
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        #expect(snapshot.files.isEmpty)
+        #expect(snapshot.skippedPaths == ["External"])
+    }
     @Test func excludesDependencies() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

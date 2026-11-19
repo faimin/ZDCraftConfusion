@@ -11,6 +11,31 @@ func twoFileChange(root: URL) -> ChangeSet {
 }
 
 struct ChangeRecoveryTests {
+    @Test func unavailableStorageDoesNotModifySource() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let source = try project.write("A.swift", "original")
+        let blockingFile = try storage.write("not-a-directory", "keep")
+        let store = ChangeStore(storageDirectory: blockingFile)
+        await #expect(throws: (any Error).self) {
+            _ = try await store.apply(changeSet(root: project.url))
+        }
+        #expect(try String(contentsOf: source, encoding: .utf8) == "original")
+        #expect(try String(contentsOf: blockingFile, encoding: .utf8) == "keep")
+    }
+
+    @Test func damagedBackupBlocksAllRestoreWrites() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let first = try project.write("A.swift", "original")
+        let second = try project.write("B.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(twoFileChange(root: project.url))
+        try Data("damaged".utf8).write(to: storage.url.appendingPathComponent("\(id)/1.backup"))
+        await #expect(throws: (any Error).self) { try await store.restore(transactionID: id) }
+        #expect(try String(contentsOf: first, encoding: .utf8) == "changed")
+        #expect(try String(contentsOf: second, encoding: .utf8) == "changed")
+    }
     @Test func brokenTransactionsDoNotHideHealthyRecovery() async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }
