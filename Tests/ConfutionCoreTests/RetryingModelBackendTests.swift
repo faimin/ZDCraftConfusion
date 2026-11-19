@@ -1,0 +1,121 @@
+import Foundation
+import Testing
+@testable import ConfutionCore
+
+private actor RetryFixture: ModelBackend {
+    var calls: [GenerationRequest] = []
+    let failures: Int
+    let error: any Error & Sendable
+    let partial: Bool
+    let truncated: Bool
+
+    init(failures: Int, error: any Error & Sendable = ModelTransportError.httpStatus(503), partial: Bool = false, truncated: Bool = false) {
+        self.failures = failures; self.error = error; self.partial = partial; self.truncated = truncated
+    }
+    func listModels() async throws -> [ModelDescriptor] { [] }
+    nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { await self.respond(request, continuation) }
+            continuation.onTermination = { @Sendable _ in task.cancel() }
+        }
+    }
+    func respond(_ request: GenerationRequest, _ continuation: AsyncThrowingStream<GenerationEvent, Error>.Continuation) {
+        calls.append(request)
+        if partial { continuation.yield(.text("partial")) }
+        if calls.count <= failures { continuation.finish(throwing: error); return }
+        continuation.yield(.text("replacement"))
+        if !truncated { continuation.yield(.finished) }
+        continuation.finish()
+    }
+}
+
+private actor RetryWaits {
+    var values: [Duration] = []
+    func record(_ duration: Duration) { values.append(duration) }
+}
+
+struct RetryingModelBackendTests {
+    private func waitForSignal(_ stream: AsyncStream<Void>) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in stream { return }; throw CancellationError() }
+            group.addTask { try await Task.sleep(for: .seconds(5)); throw URLError(.timedOut) }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+    private let request = GenerationRequest(modelID: "fixed-model", systemPrompt: "fixed-template", input: "synthetic")
+
+    @Test func transientRecoveryPreservesRequestAndBackoff() async throws {
+        let fixture = RetryFixture(failures: 2)
+        let waits = RetryWaits()
+        let backend = RetryingModelBackend(backend: fixture, sleep: { await waits.record($0) })
+        var events: [GenerationEvent] = []
+        for try await event in backend.generate(request) { events.append(event) }
+        #expect(events == [.text("replacement"), .finished])
+        let calls = await fixture.calls
+        #expect(calls.count == 3)
+        #expect(calls.allSatisfy { $0.modelID == "fixed-model" && $0.systemPrompt == "fixed-template" && $0.input == "synthetic" })
+        #expect(await waits.values == [.seconds(1), .seconds(2)])
+    }
+
+    @Test func transientExhaustionStopsAfterThreeAttempts() async {
+        let fixture = RetryFixture(failures: 100)
+        let backend = RetryingModelBackend(backend: fixture, sleep: { _ in })
+        await #expect(throws: ModelTransportError.self) { for try await _ in backend.generate(request) {} }
+        #expect(await fixture.calls.count == 3)
+    }
+
+    @Test func permanentAndAmbiguousFailuresAreNotRetried() async {
+        let errors: [any Error & Sendable] = [ModelTransportError.httpStatus(401), ModelTransportError.httpStatus(500),
+            ModelTransportError.truncatedStream, ProviderError.invalidResponse, URLError(.timedOut), URLError(.networkConnectionLost)]
+        for error in errors {
+            let fixture = RetryFixture(failures: 10, error: error)
+            let backend = RetryingModelBackend(backend: fixture, sleep: { _ in })
+            await #expect(throws: (any Error).self) { for try await _ in backend.generate(request) {} }
+            #expect(await fixture.calls.count == 1)
+        }
+    }
+
+    @Test func partialTextIsNotRetriedOrCombined() async {
+        let fixture = RetryFixture(failures: 10, partial: true)
+        let backend = RetryingModelBackend(backend: fixture, sleep: { _ in })
+        var events: [GenerationEvent] = []
+        do { for try await event in backend.generate(request) { events.append(event) }; Issue.record("Expected error") } catch {}
+        #expect(events == [.text("partial")])
+        #expect(await fixture.calls.count == 1)
+    }
+
+    @Test func eofWithoutCompletionFails() async {
+        let fixture = RetryFixture(failures: 0, truncated: true)
+        await #expect(throws: ModelTransportError.self) { for try await _ in RetryingModelBackend(backend: fixture).generate(request) {} }
+        #expect(await fixture.calls.count == 1)
+    }
+
+    @Test func preCancelledRequestDoesNotStartBackend() async {
+        let fixture = RetryFixture(failures: 0)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            for try await _ in RetryingModelBackend(backend: fixture).generate(request) {}
+        }
+        _ = await task.result
+        #expect(await fixture.calls.isEmpty)
+    }
+
+    @Test func cancellationDuringBackoffStopsNextAttempt() async throws {
+        let fixture = RetryFixture(failures: 10)
+        let signal = AsyncStream<Void>.makeStream()
+        let stopped = AsyncStream<Void>.makeStream()
+        let backend = RetryingModelBackend(backend: fixture, sleep: { _ in
+            defer { stopped.continuation.yield(()) }
+            signal.continuation.yield(())
+            try await Task.sleep(for: .seconds(60))
+        })
+        let task = Task { for try await _ in backend.generate(request) {} }
+        defer { task.cancel(); signal.continuation.finish(); stopped.continuation.finish() }
+        try await waitForSignal(signal.stream)
+        task.cancel()
+        _ = await task.result
+        try await waitForSignal(stopped.stream)
+        #expect(await fixture.calls.count == 1)
+    }
+}

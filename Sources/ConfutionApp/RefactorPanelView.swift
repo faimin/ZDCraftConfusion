@@ -82,6 +82,8 @@ struct RefactorPanelView: View {
                 Text("模型：\(approval.provider.modelID)")
                 Text("项目：\(approval.snapshot.root.path)").textSelection(.enabled)
                 Text("以下文件的完整文本将发送到此端点，可能产生费用。请确认有权发送且不包含凭据；不会自动应用返回结果。")
+                Text("限流、服务暂不可用或连接建立失败且尚无文本时，同一文件最多尝试 3 次（等待 1 秒、2 秒）；可能重复传输并产生费用。不切换端点或模型，收到文本后不自动重试。")
+                    .font(.caption).foregroundStyle(.secondary)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
