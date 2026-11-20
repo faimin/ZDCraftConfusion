@@ -8,6 +8,7 @@ public struct RefactorFailure: Sendable {
 public struct RefactorResult: Sendable {
     public let candidates: [RefactorCandidate]
     public let failures: [RefactorFailure]
+    public var checkpointID: UUID? = nil
 }
 
 /// Caller must obtain explicit source-transmission consent before invoking.

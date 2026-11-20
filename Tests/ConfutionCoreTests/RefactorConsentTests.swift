@@ -14,6 +14,49 @@ private struct ConsentBackend: ModelBackend {
 }
 
 struct RefactorConsentTests {
+    @Test func partialCheckpointRestoresWithoutResendingCompletedFile() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "original A")
+        try project.write("B.swift", "original B")
+        let snapshot = try await ProjectScanner().scan(root: project.url, options: .init())
+        let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost:1234/v1")!, modelID: "fixture")
+        let provenance = CandidateProvenance(providerID: provider.id, modelID: provider.modelID, templateVersion: "refactor-v1")
+        let store = RefactorCheckpointStore(directory: storage.url)
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift", "B.swift"], provenance: provenance)
+        let file = try #require(snapshot.files.first { $0.relativePath == "A.swift" })
+        try await store.record(.extract(output: "completed A", relativePath: "A.swift", originalSHA256: file.sha256, provenance: provenance), id: id)
+        let gate = RefactorConsentGate(checkpointStore: store)
+        let approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider)
+        #expect(approval.paths == ["B.swift"])
+        let result = try await gate.confirm(id: approval.id, backend: ConsentBackend())
+        #expect(result.candidates.map(\.replacement.relativePath) == ["A.swift", "B.swift"])
+        #expect(result.candidates[0].replacement.replacement == Data("completed A".utf8))
+        let saved = try await store.resume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provenance: provenance)
+        #expect(saved.remainingPaths.isEmpty)
+    }
+    @Test func resumeRequiresFreshConsentAndSendsOnlyRemainingPaths() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "original A")
+        try project.write("B.swift", "original B")
+        let snapshot = try await ProjectScanner().scan(root: project.url, options: .init())
+        let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost:1234/v1")!, modelID: "fixture")
+        let store = RefactorCheckpointStore(directory: storage.url)
+        let gate = RefactorConsentGate(checkpointStore: store)
+        let approval = try await gate.prepare(snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider, saveCheckpoint: true)
+        let result = try await gate.confirm(id: approval.id, backend: ConsentBackend())
+        let id = try #require(result.checkpointID)
+        let resumed = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider)
+        #expect(resumed.paths.isEmpty)
+        #expect(resumed.restoredCandidates.count == 2)
+        await gate.discard(id: resumed.id)
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: resumed.id, backend: ConsentBackend()) }
+        let fresh = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider)
+        let completed = try await gate.confirm(id: fresh.id, backend: ConsentBackend())
+        #expect(completed.candidates.count == 2)
+        #expect(completed.checkpointID == id)
+    }
     @Test func preparingNewScopeInvalidatesOldApproval() async throws {
         let project = try TestDirectory()
         defer { project.remove() }

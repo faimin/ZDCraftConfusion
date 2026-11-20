@@ -3,6 +3,16 @@ import Testing
 @testable import ConfutionCore
 
 struct RefactorCheckpointTests {
+    @Test func listsCheckpointIDsWithoutDeletingCorruptRecords() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let id = UUID()
+        try directory.write("\(id).json", "broken")
+        try directory.write("unrelated.txt", "keep")
+        let store = RefactorCheckpointStore(directory: directory.url)
+        #expect(try await store.identifiers() == [id])
+        #expect(try String(contentsOf: directory.url.appendingPathComponent("\(id).json"), encoding: .utf8) == "broken")
+    }
     @Test func restartRetainsCandidatesAndComputesRemainingWithoutSending() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

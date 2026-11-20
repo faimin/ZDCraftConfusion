@@ -21,7 +21,11 @@ import ConfutionCore
     var lastAppliedTransaction: UUID?
     var busy = false
     var status = "选择扫描范围和服务商；确认前不会发送源码。"
-    private let gate = RefactorConsentGate()
+    var saveCheckpoint = false
+    var resumeCheckpointText = ""
+    var lastCheckpointID: UUID?
+    var checkpointIDs: [UUID] = []
+    private let gate = RefactorConsentGate(checkpointStore: RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints")))
     private let localGate = LocalRefactorConsentGate()
     private var operation: Task<Void, Never>?
     private var token = UUID()
@@ -46,11 +50,17 @@ import ConfutionCore
     }
 
     func loadProviders() async {
+        await refreshCheckpoints()
         do { localModels = try await LocalModelStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/local-models.json")).load() }
         catch { status = "本机模型配置无法读取。" }
         do {
             providers = try await ProviderStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/providers.json")).load()
         } catch { status = "服务配置无法读取，请先检查 AI 模型页面。" }
+    }
+
+    func refreshCheckpoints() async {
+        do { checkpointIDs = try await RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints")).identifiers() }
+        catch { status = "检查点列表无法读取或超过 1000 条；不会删除记录。" }
     }
 
     func prepare(_ snapshot: ProjectSnapshot) async {
@@ -71,7 +81,10 @@ import ConfutionCore
         do {
             let approval: SourceTransmissionConsent
             if let prepareApproval { approval = try await prepareApproval(snapshot, Array(paths), provider) }
-            else { approval = try await gate.prepare(snapshot: snapshot, paths: Array(paths), provider: provider) }
+            else if !resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let id = UUID(uuidString: resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw ProviderError.invalidConfiguration }
+                approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), provider: provider)
+            } else { approval = try await gate.prepare(snapshot: snapshot, paths: Array(paths), provider: provider, saveCheckpoint: saveCheckpoint) }
             guard preparation == request else { await gate.discard(id: approval.id); return }
             consent = approval
         } catch { if preparation == request { status = "请选择有效文件范围和服务配置。" } }
@@ -105,6 +118,9 @@ import ConfutionCore
                 try Task.checkCancellation()
                 guard token == current else { return }
                 candidates = result.candidates
+                lastCheckpointID = result.checkpointID
+                await refreshCheckpoints()
+                guard token == current else { return }
                 failures = result.failures
                 status = "候选 \(candidates.count) 个，失败 \(failures.count) 个。语法和行为未验证，应用入口尚未开放。"
             } catch {

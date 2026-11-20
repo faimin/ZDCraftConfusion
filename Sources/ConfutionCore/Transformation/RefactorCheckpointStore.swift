@@ -26,6 +26,21 @@ public actor RefactorCheckpointStore {
     private let limit = 48 * 1024 * 1024
     public init(directory: URL) { self.directory = directory }
 
+    public func identifiers() throws -> [UUID] {
+        try Task.checkCancellation()
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { throw ProviderError.invalidConfiguration }
+        var ids: [UUID] = []
+        while let file = enumerator.nextObject() as? URL {
+            try Task.checkCancellation()
+            guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+            guard ids.count < 1000 else { throw ProviderError.invalidConfiguration }
+            ids.append(id)
+        }
+        return ids.sorted { $0.uuidString < $1.uuidString }
+    }
+
     public func create(snapshot: ProjectSnapshot, paths: [String], provenance: CandidateProvenance) throws -> UUID {
         try Task.checkCancellation()
         guard !paths.isEmpty, paths.count <= 20_000, Set(paths).count == paths.count else { throw ProviderError.invalidConfiguration }

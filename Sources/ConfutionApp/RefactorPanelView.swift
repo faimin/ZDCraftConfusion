@@ -26,6 +26,21 @@ struct RefactorPanelView: View {
                 Text("请选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(model.providers) { Text($0.name).tag(Optional($0.id)) }
             }.disabled(model.busy)
+            Toggle("保存逐文件检查点（生成代码以本地明文保存）", isOn: $model.saveCheckpoint).disabled(model.busy)
+            TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
+            HStack {
+                Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy)
+                Menu("选择已有检查点") {
+                    Button("不恢复（新建）") { model.resumeCheckpointText = "" }
+                    ForEach(model.checkpointIDs, id: \.self) { id in
+                        Button(id.uuidString) { model.resumeCheckpointText = id.uuidString }
+                    }
+                }.disabled(model.busy)
+            }
+            if let id = model.lastCheckpointID { Text("检查点：\(id)").font(.caption).textSelection(.enabled) }
+            Text("恢复仍需重新确认；只发送剩余文件，不恢复语法通过或应用授权。检查点暂不支持本机/暂存/历史提交入口。")
+                .font(.caption).foregroundStyle(.secondary)
+            if let id = model.lastCheckpointID { Text("检查点：\(id.uuidString)").font(.caption).textSelection(.enabled) }
             }
             HSplitView {
                 List(snapshot.files, selection: $model.paths) { file in
@@ -107,6 +122,10 @@ struct RefactorPanelView: View {
                 Text("模型：\(approval.provider.modelID)")
                 Text("项目：\(approval.snapshot.root.path)").textSelection(.enabled)
                 Text("以下文件的完整文本将发送到此端点，可能产生费用。请确认有权发送且不包含凭据；不会自动应用返回结果。")
+                if approval.saveCheckpoint {
+                    Text("已选择本地检查点：生成代码将以私有权限明文保存，不含密钥或发送授权。恢复候选 \(approval.restoredCandidates.count) 个，本次仅发送下列 \(approval.paths.count) 个剩余文件。")
+                        .font(.caption)
+                }
                 Text("限流、服务暂不可用或连接建立失败且尚无文本时，同一文件最多尝试 3 次（等待 1 秒、2 秒）；可能重复传输并产生费用。不切换端点或模型，收到文本后不自动重试。")
                     .font(.caption).foregroundStyle(.secondary)
                 List(approval.paths, id: \.self) { Text($0) }
