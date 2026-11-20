@@ -1,5 +1,10 @@
 # Refactor checkpoint core validation
 
+## Detail inspection and progress-race hardening
+- Explicit detail action reads one validated record (not every candidate file in history). Shows root/model/provider UUID/template, original scope, completed count and candidate bytes. Does not open the project, return code bodies, restore candidates or grant permission. Stale detail results cannot survive reset or selection change.
+- Reproduced checkpoint progress mutation after resume approval: prior confirm revalidated live source but ignored changed saved completion, leading to a repeated request before duplicate-write rejection. Confirm now compares remaining paths and exact restored candidates before calling backend. RED→GREEN regression proves zero backend calls. Separate live-source-after-approval regression also proves no sends.
+- `rtk proxy swift test`: **146 Core + 5 App = 151 passed**. Release package built; fixtures only, no real requests. Near-total candidate budget stress fixture, explicit deletion UI and full GUI acceptance remain pending. Record checking remains preflight, not cross-process transactional locking.
+
 This is a core persistence and coordinator integration slice, not a completed user-facing resume workflow.
 
 - Schema 1, UUID filenames, bounded 48 MiB JSON reads, at most 20,000 selected files, 1 MiB per source/candidate and 32 MiB total candidates. Generated code is private local plaintext; no credentials, original source bodies or authorization are persisted.

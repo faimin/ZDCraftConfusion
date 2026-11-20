@@ -5,6 +5,15 @@ public struct RefactorResumeState: Sendable {
     public let remainingPaths: [String]
 }
 
+public struct RefactorCheckpointSummary: Sendable, Identifiable {
+    public let id: UUID
+    public let root: URL
+    public let paths: [String]
+    public let provenance: CandidateProvenance
+    public let completedCount: Int
+    public let candidateBytes: Int
+}
+
 /// Local candidate storage, never a persisted authorization or validation pass.
 /// Contains generated source: caller must explicitly opt in to persistence.
 public actor RefactorCheckpointStore {
@@ -25,6 +34,15 @@ public actor RefactorCheckpointStore {
     private let directory: URL
     private let limit = 48 * 1024 * 1024
     public init(directory: URL) { self.directory = directory }
+
+    /// Inspects the local record only. Does not validate or open the project,
+    /// grant consent, return source bodies, or assert that it can be resumed.
+    public func summary(id: UUID) throws -> RefactorCheckpointSummary {
+        try Task.checkCancellation()
+        let record = try load(id)
+        return .init(id: record.id, root: record.root, paths: record.files.map(\.relativePath), provenance: record.provenance,
+            completedCount: record.candidates.count, candidateBytes: record.candidates.reduce(0) { $0 + $1.data.count })
+    }
 
     public func identifiers() throws -> [UUID] {
         try Task.checkCancellation()

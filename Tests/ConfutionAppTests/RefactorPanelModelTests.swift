@@ -4,6 +4,23 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func checkpointDetailsDoNotRestoreCandidatesOrApproveTransmission() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("struct A {}".utf8).write(to: root.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: root, options: .init())
+        let store = RefactorCheckpointStore(directory: root.appendingPathComponent("state"))
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "refactor-v1"))
+        let model = RefactorPanelModel(checkpointStore: store)
+        model.resumeCheckpointText = id.uuidString
+        await model.inspectCheckpoint()
+        #expect(model.checkpointSummary?.id == id)
+        #expect(model.consent == nil)
+        #expect(model.candidates.isEmpty)
+        model.reset()
+        #expect(model.checkpointSummary == nil)
+    }
     @Test func applicationRequiresReviewedPreviewAndAcknowledgement() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

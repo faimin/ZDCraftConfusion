@@ -25,7 +25,10 @@ import ConfutionCore
     var resumeCheckpointText = ""
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
-    private let gate = RefactorConsentGate(checkpointStore: RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints")))
+    var checkpointSummary: RefactorCheckpointSummary?
+    private let checkpointStore: RefactorCheckpointStore
+    private let gate: RefactorConsentGate
+    private var checkpointInspection = UUID()
     private let localGate = LocalRefactorConsentGate()
     private var operation: Task<Void, Never>?
     private var token = UUID()
@@ -42,7 +45,10 @@ import ConfutionCore
 
     init(prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)? = nil,
          loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])? = nil,
-         changeStore: ChangeStore = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions"))) {
+          changeStore: ChangeStore = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions")),
+          checkpointStore: RefactorCheckpointStore = RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints"))) {
+        self.checkpointStore = checkpointStore
+        gate = RefactorConsentGate(checkpointStore: checkpointStore)
         self.prepareApproval = prepareApproval
         self.loadPreview = loadPreview
         self.changeStore = changeStore
@@ -59,8 +65,24 @@ import ConfutionCore
     }
 
     func refreshCheckpoints() async {
-        do { checkpointIDs = try await RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints")).identifiers() }
+        do { checkpointIDs = try await checkpointStore.identifiers() }
         catch { status = "检查点列表无法读取或超过 1000 条；不会删除记录。" }
+    }
+
+    func inspectCheckpoint() async {
+        guard !busy, !isApplying else { return }
+        let request = UUID()
+        checkpointInspection = request
+        checkpointSummary = nil
+        let text = resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            guard let id = UUID(uuidString: text) else { throw ProviderError.invalidConfiguration }
+            let summary = try await checkpointStore.summary(id: id)
+            guard checkpointInspection == request, resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines) == text else { return }
+            checkpointSummary = summary
+        } catch {
+            if checkpointInspection == request { status = "无法检查此记录：可能损坏、版本不支持或不可读取；未恢复、未发送。" }
+        }
     }
 
     func prepare(_ snapshot: ProjectSnapshot) async {
@@ -149,6 +171,8 @@ import ConfutionCore
 
     func reset() {
         guard !isApplying else { return }
+        checkpointInspection = UUID()
+        checkpointSummary = nil
         discardApplication()
         let dismissed = consent?.id
         let dismissedLocal = localConsent?.id

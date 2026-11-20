@@ -63,8 +63,15 @@ public actor RefactorConsentGate {
         let id = checkpointID
         let store = checkpointStore
         if let id = consent.checkpointID, let store {
-            _ = try await store.resume(id: id, snapshot: consent.snapshot,
+            let state = try await store.resume(id: id, snapshot: consent.snapshot,
                 paths: consent.paths + consent.restoredCandidates.map(\.replacement.relativePath), provenance: provenance)
+            guard state.remainingPaths == consent.paths,
+                  state.candidates.count == consent.restoredCandidates.count,
+                  zip(state.candidates, consent.restoredCandidates).allSatisfy({ left, right in
+                      left.provenance == right.provenance && left.replacement.relativePath == right.replacement.relativePath &&
+                      left.replacement.expectedOriginalSHA256 == right.replacement.expectedOriginalSHA256 &&
+                      left.replacement.replacement == right.replacement.replacement
+                  }) else { throw ProviderError.invalidConfiguration }
         }
         try Task.checkCancellation()
         let retained = consent.restoredCandidates.reduce(0) { $0 + $1.replacement.replacement.count }

@@ -3,6 +3,25 @@ import Testing
 @testable import ConfutionCore
 
 struct RefactorCheckpointTests {
+    @Test func summaryShowsScopeAndProgressWithoutAuthorizingOrReadingProject() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "original")
+        let root = directory.url.appendingPathComponent("project")
+        let snapshot = try await ProjectScanner().scan(root: root, options: .init())
+        let provenance = CandidateProvenance(providerID: UUID(), modelID: "fixture", templateVersion: "v1")
+        let store = RefactorCheckpointStore(directory: directory.url.appendingPathComponent("state"))
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: provenance)
+        try await store.record(.extract(output: "changed", relativePath: "A.swift", originalSHA256: snapshot.files[0].sha256, provenance: provenance), id: id)
+        try FileManager.default.removeItem(at: root)
+        let summary = try await store.summary(id: id)
+        #expect(summary.id == id)
+        #expect(summary.root == root)
+        #expect(summary.paths == ["A.swift"])
+        #expect(summary.completedCount == 1)
+        #expect(summary.candidateBytes == 7)
+        #expect(summary.provenance == provenance)
+    }
     @Test func listsCheckpointIDsWithoutDeletingCorruptRecords() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

@@ -14,6 +14,42 @@ private struct ConsentBackend: ModelBackend {
 }
 
 struct RefactorConsentTests {
+    @Test func checkpointProgressChangedAfterApprovalBlocksTransmission() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "original A")
+        try project.write("B.swift", "original B")
+        let snapshot = try await ProjectScanner().scan(root: project.url, options: .init())
+        let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost:1234/v1")!, modelID: "fixture")
+        let provenance = CandidateProvenance(providerID: provider.id, modelID: provider.modelID, templateVersion: "refactor-v1")
+        let store = RefactorCheckpointStore(directory: storage.url)
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift", "B.swift"], provenance: provenance)
+        let gate = RefactorConsentGate(checkpointStore: store)
+        let approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider)
+        let file = try #require(snapshot.files.first { $0.relativePath == "A.swift" })
+        try await store.record(.extract(output: "completed elsewhere", relativePath: "A.swift", originalSHA256: file.sha256, provenance: provenance), id: id)
+        let backend = RecordingConsentBackend()
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: approval.id, backend: backend) }
+        #expect(await backend.calls == 0)
+    }
+
+    @Test func sourceChangedAfterResumeApprovalBlocksAllTransmission() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "original A")
+        try project.write("B.swift", "original B")
+        let snapshot = try await ProjectScanner().scan(root: project.url, options: .init())
+        let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost:1234/v1")!, modelID: "fixture")
+        let provenance = CandidateProvenance(providerID: provider.id, modelID: provider.modelID, templateVersion: "refactor-v1")
+        let store = RefactorCheckpointStore(directory: storage.url)
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift", "B.swift"], provenance: provenance)
+        let gate = RefactorConsentGate(checkpointStore: store)
+        let approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], provider: provider)
+        try project.write("B.swift", "external mutation")
+        let backend = RecordingConsentBackend()
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: approval.id, backend: backend) }
+        #expect(await backend.calls == 0)
+    }
     @Test func partialCheckpointRestoresWithoutResendingCompletedFile() async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }
@@ -120,4 +156,21 @@ struct RefactorConsentTests {
         await gate.discard()
         await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: consent.id, backend: ConsentBackend()) }
     }
+}
+
+private actor RecordingConsentBackend: ModelBackend {
+    var calls = 0
+    func listModels() async throws -> [ModelDescriptor] { [] }
+    nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                await self.record()
+                continuation.yield(.text("struct Candidate {}"))
+                continuation.yield(.finished)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    private func record() { calls += 1 }
 }

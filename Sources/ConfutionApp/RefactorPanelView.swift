@@ -30,6 +30,7 @@ struct RefactorPanelView: View {
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
                 Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy)
+                Button("查看检查点详情") { Task { await model.inspectCheckpoint() } }.disabled(model.busy || model.resumeCheckpointText.isEmpty)
                 Menu("选择已有检查点") {
                     Button("不恢复（新建）") { model.resumeCheckpointText = "" }
                     ForEach(model.checkpointIDs, id: \.self) { id in
@@ -38,6 +39,18 @@ struct RefactorPanelView: View {
                 }.disabled(model.busy)
             }
             if let id = model.lastCheckpointID { Text("检查点：\(id)").font(.caption).textSelection(.enabled) }
+            if let summary = model.checkpointSummary, summary.id == UUID(uuidString: model.resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("仅记录详情 · 未验证可续作").font(.caption.bold())
+                    Text(summary.root.path).textSelection(.enabled)
+                    Text("模型：\(summary.provenance.modelID) · 模板：\(summary.provenance.templateVersion)")
+                    Text("服务 UUID：\(summary.provenance.providerID)").textSelection(.enabled)
+                    Text("已完成 \(summary.completedCount)/\(summary.paths.count) · 候选 \(summary.candidateBytes) 字节")
+                    DisclosureGroup("原选择范围") {
+                        ScrollView { LazyVStack(alignment: .leading) { ForEach(summary.paths, id: \.self) { Text($0) } } }.frame(maxHeight: 100)
+                    }
+                }.font(.caption)
+            }
             Text("恢复仍需重新确认；只发送剩余文件，不恢复语法通过或应用授权。检查点暂不支持本机/暂存/历史提交入口。")
                 .font(.caption).foregroundStyle(.secondary)
             if let id = model.lastCheckpointID { Text("检查点：\(id.uuidString)").font(.caption).textSelection(.enabled) }
