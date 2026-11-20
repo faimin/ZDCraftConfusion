@@ -34,7 +34,7 @@
 - [x] Implement owned-process lifecycle with coordinated reaping before model launch (also addresses Git PID signaling race). Direct child only; hard-bound kernel reap time not guaranteed.
 - [ ] Add explicit llama.cpp runtime selection/probe and GGUF offline inference, bounded output/context/memory, cancel/unload. Never invoke a shell or download. **Partial:** explicit selection, help capability gate, read-only saved bookmarks and synthetic-prompt UI/backend added, 113 tests; real runtime version validation, memory budget and real model verification pending.
 - [ ] Validate MLX Swift dependency/toolchain/license; add local-only loader and tokenizer resolution. No trust_remote_code or automatic remote fetch.
-- [ ] Integrate backend selection into immutable source consent and candidate provenance; verify synthetic prompts against available real local models separately from fixtures.
+- [ ] Integrate backend selection into immutable source consent and candidate provenance; verify synthetic prompts against available real local models separately from fixtures. **Partial:** separate local consent gate and full/worktree UI integrated, existing candidate provenance/manual apply reused, gate identity tests pass. Actual model/runtime verification remains open.
 
 ## Remaining full product work (not replaced by this plan)
 Git index/base blobs and safe filter support → scheduler/chunking/checkpoints/project validation → Swift/OC/Pod/Flutter → injection/steganography/loader → all-module integration and GUI/model validation. Each retains the approved parity matrix; no stub counts as completion.

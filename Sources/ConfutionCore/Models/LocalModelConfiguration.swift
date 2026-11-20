@@ -1,6 +1,6 @@
 import Foundation
 
-public struct LocalModelConfiguration: Codable, Sendable, Identifiable {
+public struct LocalModelConfiguration: Codable, Sendable, Identifiable, Equatable {
     public let id: UUID
     public let name: String
     private let modelBookmark: Data

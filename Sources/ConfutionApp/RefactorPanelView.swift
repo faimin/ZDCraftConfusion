@@ -15,10 +15,18 @@ struct RefactorPanelView: View {
             Text("AI 候选生成 · 预览阶段").font(.title2)
             Text("逐文件生成完整替换候选；尚无跨文件语义验证或自动应用。每文件输入/输出 1 MiB，候选总计 32 MiB。")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("使用本机 GGUF 文件模型（不调用云端）", isOn: $model.useLocalModel).disabled(model.busy)
+            if model.useLocalModel {
+                Picker("本机配置", selection: $model.localModelID) {
+                    Text("请先在模型页保存本机配置").tag(Optional<UUID>.none)
+                    ForEach(model.localModels) { Text($0.name).tag(Optional($0.id)) }
+                }.disabled(model.busy)
+            } else {
             Picker("服务商", selection: $model.providerID) {
                 Text("请选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(model.providers) { Text($0.name).tag(Optional($0.id)) }
             }.disabled(model.busy)
+            }
             HSplitView {
                 List(snapshot.files, selection: $model.paths) { file in
                     HStack {
@@ -50,7 +58,7 @@ struct RefactorPanelView: View {
             HStack {
                 Text("已选 \(model.paths.count) 个文件")
                 Button("审阅发送范围…") { Task { await model.prepare(snapshot) } }
-                    .disabled(model.busy || model.isValidatingSyntax || model.paths.isEmpty || model.providerID == nil)
+                    .disabled(model.busy || model.isValidatingSyntax || model.paths.isEmpty || (model.useLocalModel ? model.localModelID == nil : model.providerID == nil))
                 if model.busy { ProgressView().controlSize(.small); Button("取消生成") { model.reset() } }
                 if model.isValidatingSyntax { ProgressView("检查语法…"); Button("取消检查") { model.reset() } }
             }
@@ -69,6 +77,23 @@ struct RefactorPanelView: View {
         .task { await model.loadProviders() }
         .onDisappear { model.reset() }
         .onChange(of: snapshot) { _, _ in model.reset() }
+        .onChange(of: model.useLocalModel) { _, _ in model.reset() }
+        .onChange(of: model.localModelID) { _, _ in model.reset() }
+        .sheet(item: $model.localConsent) { approval in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("确认本机源码处理").font(.title2)
+                Text("模型：\(approval.model.path)").textSelection(.enabled)
+                Text("将执行：\(approval.executable.path)").textSelection(.enabled)
+                Text("项目：\(approval.snapshot.root.path)").textSelection(.enabled)
+                Text("以下文件全文会通过私有临时文件交给此程序。本应用不调用云端，但所选程序必须可信，离线参数不是网络沙盒。模型/程序文件身份会预检查；不保证对抗恶意本机竞态。生成结果只作候选，不自动应用。")
+                List(approval.paths, id: \.self) { Text($0) }
+                HStack {
+                    Button("取消", role: .cancel) { model.reset() }
+                    Spacer()
+                    Button("确认执行本机候选生成") { model.confirmLocal(approval) }
+                }
+            }.padding(24).frame(width: 680, height: 480)
+        }
         .sheet(item: $model.applicationApproval, onDismiss: { model.discardApplication() }) { approval in
             CandidateApplicationSheet(approval: approval, committing: model.isApplying,
                 cancel: { model.discardApplication() },

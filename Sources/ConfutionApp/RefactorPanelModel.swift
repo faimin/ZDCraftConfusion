@@ -7,6 +7,10 @@ import ConfutionCore
     var providerID: UUID?
     var paths: Set<String> = []
     var consent: SourceTransmissionConsent?
+    var localConsent: LocalSourceConsent?
+    var localModels: [LocalModelConfiguration] = []
+    var localModelID: UUID?
+    var useLocalModel = false
     var candidates: [RefactorCandidate] = []
     var failures: [RefactorFailure] = []
     var preview: ChangePreview?
@@ -18,6 +22,7 @@ import ConfutionCore
     var busy = false
     var status = "选择扫描范围和服务商；确认前不会发送源码。"
     private let gate = RefactorConsentGate()
+    private let localGate = LocalRefactorConsentGate()
     private var operation: Task<Void, Never>?
     private var token = UUID()
     private var preparation = UUID()
@@ -41,12 +46,25 @@ import ConfutionCore
     }
 
     func loadProviders() async {
+        do { localModels = try await LocalModelStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/local-models.json")).load() }
+        catch { status = "本机模型配置无法读取。" }
         do {
             providers = try await ProviderStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/providers.json")).load()
         } catch { status = "服务配置无法读取，请先检查 AI 模型页面。" }
     }
 
     func prepare(_ snapshot: ProjectSnapshot) async {
+        if useLocalModel {
+            guard !busy, !isApplying, let configuration = localModels.first(where: { $0.id == localModelID }) else { return }
+            let request = UUID()
+            preparation = request
+            do {
+                let approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration)
+                guard preparation == request else { await localGate.discard(id: approval.id); return }
+                localConsent = approval
+            } catch { status = "本机配置或选择范围无效，请重新选择模型与运行时。" }
+            return
+        }
         guard !busy, !isApplying, let provider = providers.first(where: { $0.id == providerID }) else { return }
         let request = UUID()
         preparation = request
@@ -117,6 +135,9 @@ import ConfutionCore
         guard !isApplying else { return }
         discardApplication()
         let dismissed = consent?.id
+        let dismissedLocal = localConsent?.id
+        localConsent = nil
+        if let dismissedLocal { Task { await localGate.discard(id: dismissedLocal) } }
         preparation = UUID()
         previewRequest = UUID()
         token = UUID()
@@ -128,6 +149,39 @@ import ConfutionCore
         candidates = []; failures = []; paths = []
         status = "范围已重置；确认前不会发送源码。"
         if let dismissed { Task { await gate.discard(id: dismissed) } }
+    }
+
+    func confirmLocal(_ approval: LocalSourceConsent) {
+        guard !busy, !isApplying, !isValidatingSyntax, localConsent?.id == approval.id else { return }
+        localConsent = nil
+        busy = true
+        candidates = []; failures = []; preview = nil; syntaxResults = [:]
+        let current = UUID()
+        token = current
+        previewRequest = UUID()
+        status = "本机生成候选中；不调用云端，不自动写入项目。"
+        operation = Task {
+            let access = approval.snapshot.root.startAccessingSecurityScopedResource()
+            defer {
+                if access { approval.snapshot.root.stopAccessingSecurityScopedResource() }
+                if token == current { busy = false; operation = nil }
+            }
+            do {
+                let saved = try await LocalModelStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/local-models.json")).load()
+                guard saved.contains(approval.configuration) else {
+                    await localGate.discard(id: approval.id)
+                    throw ProviderError.invalidConfiguration
+                }
+                let result = try await localGate.confirm(id: approval.id)
+                try Task.checkCancellation()
+                guard token == current else { return }
+                candidates = result.candidates
+                failures = result.failures
+                status = "本机候选 \(candidates.count) 个，失败 \(failures.count) 个；类型/构建/行为未验证。"
+            } catch {
+                if token == current { status = "本机生成已停止或失败；未切换云端，未修改项目。" }
+            }
+        }
     }
 
     func validateSyntax(_ candidate: RefactorCandidate) async {
