@@ -4,12 +4,15 @@ import Testing
 @testable import ConfutionCore
 
 struct GGUFModelBackendTests {
+    private var helpResponse: String {
+        "if [ \"$1\" = '--help' ]; then echo '--offline --single-turn --no-display-prompt --no-conversation --simple-io --color --model --file --n-predict --ctx-size'; exit 0; fi"
+    }
     @Test func joinedCancellationRemovesPromptAndReapsRuntime() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }
         let model = directory.url.appendingPathComponent("model.gguf")
         try Data([71, 71, 85, 70, 3, 0, 0, 0] + [UInt8](repeating: 0, count: 16)).write(to: model)
-        let script = try directory.write("runtime", "#!/bin/sh\npwd > '\(directory.url.path)/cwd'\necho $$ > '\(directory.url.path)/pid'\nexec /bin/sleep 30\n")
+        let script = try directory.write("runtime", "#!/bin/sh\n\(helpResponse)\npwd > '\(directory.url.path)/cwd'\necho $$ > '\(directory.url.path)/pid'\nexec /bin/sleep 30\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let task = Task { try await GGUFModelBackend(model: model, executable: script).generateText(.init(modelID: model.path, systemPrompt: "s", input: "synthetic")) }
         defer { task.cancel() }
@@ -37,11 +40,12 @@ struct GGUFModelBackendTests {
         // from the private file, not an argv source string.
         let script = try directory.write("runtime", """
         #!/bin/sh
+        \(helpResponse)
         [ "$1" = '--offline' ] || exit 10
         shift
-        [ "$1" = '-m' ] || exit 11
+        [ "$1" = '--model' ] || exit 11
         shift 2
-        [ "$1" = '-f' ] || exit 12
+        [ "$1" = '--file' ] || exit 12
         cat "$2"
         pwd > '\(directory.url.path)/prompt-directory'
         """)

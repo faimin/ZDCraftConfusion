@@ -13,6 +13,9 @@ struct InstalledModelsView: View {
     @State private var choosingRuntime = false
     @State private var runtimeURL: URL?
     @State private var generationTask: Task<Void, Never>?
+    @State private var savedModels: [LocalModelConfiguration] = []
+    @State private var configurationName = ""
+    private let store = LocalModelStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/local-models.json"))
 
     var body: some View {
         Form {
@@ -40,6 +43,7 @@ struct InstalledModelsView: View {
                 Text("不会把 safetensors 自动当作 MLX 模型，也不会执行模型目录中的 Python 代码。MLX 推理仍在实现；已有 Ollama/LM Studio 可在服务连接页显式配置。")
             }
             Section("GGUF · 显式执行本机 llama.cpp CLI") {
+                TextField("本机配置名称", text: $configurationName).disabled(busy)
                 Button("选择受信任的 llama-cli…") { choosingRuntime = true }.disabled(busy)
                 if let runtimeURL { Text(runtimeURL.path).textSelection(.enabled) }
                 Text("会执行所选程序并仅发送固定合成提示词。请只选可信的 llama.cpp；离线参数不是网络沙盒。最多 4096 输出 token、8192 上下文，实际内存取决于模型。不下载模型或切换云端。")
@@ -47,6 +51,21 @@ struct InstalledModelsView: View {
                 Button("本机生成验证（合成文本）") { verifyGeneration() }
                     .disabled(busy || inventory?.format != .gguf || runtimeURL == nil)
                 if generationTask != nil { Button("取消推理") { generationTask?.cancel() } }
+                Button("保存模型与运行时授权") {
+                    Task { await saveConfiguration() }
+                }.disabled(busy || inventory?.format != .gguf || runtimeURL == nil || configurationName.isEmpty)
+                Text("保存仅记录只读书签，不启动程序；文件或授权失效后需重新选择。")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(savedModels) { configuration in
+                    Button("读取配置：\(configuration.name)") {
+                        do {
+                            let resolved = try configuration.resolve()
+                            configurationName = configuration.name
+                            runtimeURL = resolved.executable
+                            receive(.success(resolved.model))
+                        } catch { status = "本机配置书签失效，请重新选择模型与运行时。" }
+                    }.disabled(busy)
+                }
             }
         }
         .formStyle(.grouped)
@@ -56,6 +75,10 @@ struct InstalledModelsView: View {
             if case .success(let url) = result { runtimeURL = url }
         }
         .onDisappear { generationTask?.cancel() }
+        .task {
+            do { savedModels = try await store.load() }
+            catch { status = "本机配置无法读取；原配置未覆盖。" }
+        }
         .task(id: requestID) {
             guard let url = selectedURL else { return }
             let request = requestID
@@ -113,5 +136,25 @@ struct InstalledModelsView: View {
                 if requestID == request { status = "本机推理未完成：已取消，或格式、运行时参数、资源不兼容。未切换云端。" }
             }
         }
+    }
+
+    private func saveConfiguration() async {
+        guard !busy, let selectedURL, let runtimeURL else { return }
+        busy = true
+        defer { busy = false }
+        let modelAccess = selectedURL.startAccessingSecurityScopedResource()
+        let runtimeAccess = runtimeURL.startAccessingSecurityScopedResource()
+        defer {
+            if modelAccess { selectedURL.stopAccessingSecurityScopedResource() }
+            if runtimeAccess { runtimeURL.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let item = try LocalModelConfiguration(name: configurationName, model: selectedURL, executable: runtimeURL)
+            var models = try await store.load()
+            models.append(item)
+            try await store.save(models)
+            savedModels = models
+            status = "已保存本机只读授权；不代表已验证运行时或生成。"
+        } catch { status = "无法保存本机配置或书签；原配置未覆盖。" }
     }
 }

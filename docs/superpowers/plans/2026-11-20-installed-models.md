@@ -32,7 +32,7 @@
 
 ### Task 2: Real runtime integration
 - [x] Implement owned-process lifecycle with coordinated reaping before model launch (also addresses Git PID signaling race). Direct child only; hard-bound kernel reap time not guaranteed.
-- [ ] Add explicit llama.cpp runtime selection/probe and GGUF offline inference, bounded output/context/memory, cancel/unload. Never invoke a shell or download. **Partial:** explicit executable selection and synthetic-prompt UI/backend added, 108 tests; version probe, memory budget and real model verification pending.
+- [ ] Add explicit llama.cpp runtime selection/probe and GGUF offline inference, bounded output/context/memory, cancel/unload. Never invoke a shell or download. **Partial:** explicit selection, help capability gate, read-only saved bookmarks and synthetic-prompt UI/backend added, 113 tests; real runtime version validation, memory budget and real model verification pending.
 - [ ] Validate MLX Swift dependency/toolchain/license; add local-only loader and tokenizer resolution. No trust_remote_code or automatic remote fetch.
 - [ ] Integrate backend selection into immutable source consent and candidate provenance; verify synthetic prompts against available real local models separately from fixtures.
 

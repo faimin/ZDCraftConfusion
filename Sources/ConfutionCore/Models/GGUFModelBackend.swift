@@ -53,6 +53,7 @@ public struct GGUFModelBackend: ModelBackend {
               request.systemPrompt.utf8.count <= 65_536 else { throw ProviderError.invalidConfiguration }
         let inventory = try await InstalledModelInspector().inspect(model)
         guard inventory.format == .gguf else { throw ProviderError.invalidConfiguration }
+        try await LlamaRuntimeProbe.validate(executable: executable)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ConfutionInference-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -61,7 +62,7 @@ public struct GGUFModelBackend: ModelBackend {
         try data.write(to: prompt, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: prompt.path)
         let result = try await OwnedProcessRunner.run(executable: executable,
-            arguments: ["--offline", "-m", model.path, "-f", prompt.path, "--single-turn", "--no-display-prompt", "--no-conversation", "--simple-io", "--color", "off", "-n", "4096", "-c", "8192"],
+            arguments: ["--offline", "--model", model.path, "--file", prompt.path, "--single-turn", "--no-display-prompt", "--no-conversation", "--simple-io", "--color", "off", "--n-predict", "4096", "--ctx-size", "8192"],
             directory: directory,
             environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path, "TMPDIR": directory.path, "HF_HUB_OFFLINE": "1", "NO_PROXY": "*"],
             maxOutputBytes: 1_048_576, timeout: .seconds(600))
