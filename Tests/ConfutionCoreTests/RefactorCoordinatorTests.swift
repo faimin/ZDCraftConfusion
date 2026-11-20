@@ -22,6 +22,29 @@ private actor SyntheticBackend: ModelBackend {
 }
 
 struct RefactorCoordinatorTests {
+    @Test func checkpointIsDurableBeforeQueueContinuesAndStorageFailureStopsSending() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "original A")
+        try directory.write("project/B.swift", "original B")
+        let snapshot = try await ProjectScanner().scan(root: directory.url.appendingPathComponent("project"), options: .init())
+        let provenance = CandidateProvenance(providerID: UUID(), modelID: "fixture", templateVersion: "v1")
+        let paths = ["A.swift", "B.swift"]
+        let store = RefactorCheckpointStore(directory: directory.url.appendingPathComponent("state"))
+        let id = try await store.create(snapshot: snapshot, paths: paths, provenance: provenance)
+        let backend = SyntheticBackend()
+        await #expect(throws: CocoaError.self) {
+            _ = try await RefactorCoordinator().generate(snapshot: snapshot, paths: paths, backend: backend, provenance: provenance,
+                onCandidate: { candidate in
+                    try await store.record(candidate, id: id)
+                    throw CocoaError(.fileWriteOutOfSpace)
+                })
+        }
+        #expect(await backend.calls == 1)
+        let state = try await store.resume(id: id, snapshot: snapshot, paths: paths, provenance: provenance)
+        #expect(state.remainingPaths == ["B.swift"])
+        #expect(state.candidates.map(\.replacement.relativePath) == ["A.swift"])
+    }
     @Test func aggregateBudgetStopsQueueBeforeRetainingExcessOutput() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }
