@@ -46,7 +46,13 @@ public struct RetryingModelBackend: ModelBackend {
                         } catch {
                             try Task.checkCancellation()
                             guard !receivedEvent, attempt < 2, Self.isTransient(error) else { throw error }
-                            try await sleep(.seconds(attempt == 0 ? 1 : 2))
+                            let baseline = Double(attempt == 0 ? 1 : 2)
+                            var delay = baseline
+                            if case ModelTransportError.retryableStatus(_, let seconds) = error {
+                                guard seconds.isFinite, seconds >= 0, seconds <= 60 else { throw error }
+                                delay = max(baseline, seconds)
+                            }
+                            try await sleep(.seconds(delay))
                         }
                     }
                 } catch { continuation.finish(throwing: error) }
@@ -59,6 +65,7 @@ public struct RetryingModelBackend: ModelBackend {
         if case ModelTransportError.httpStatus(let code) = error {
             return [429, 502, 503, 504].contains(code)
         }
+        if case ModelTransportError.retryableStatus(let code, _) = error { return [429, 502, 503, 504].contains(code) }
         if let error = error as? URLError {
             return [.cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(error.code)
         }

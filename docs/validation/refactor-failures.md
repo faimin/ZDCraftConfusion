@@ -1,5 +1,10 @@
 # Typed candidate queue failures
 
+## Bounded Retry-After
+- HTTP 429/502/503/504 may carry numeric wait metadata parsed from bounded Retry-After header (nonnegative integer seconds or strict IMF-fixdate). Never retain raw headers/error bodies. Unknown/invalid header uses prior fixed backoff.
+- Decorator waits max(base 1s/2s, server delay), with at most 60s per wait; longer valid server requests are not shortened, but stop retry. Nonfinite/negative direct metadata also stops. Existing three-attempt, same-backend, no-event retry boundary and cancellable sleep remain.
+- Tests cover HTTP propagation via isolated URLProtocol, parser dates/past/invalid/overflow, header wait/overlong/partial/allowlist and invalid numeric metadata. Final **155 Core + 6 App = 161 tests passed**; release package succeeded. No real service request; jitter/provider-wide rate cooldown remains unimplemented.
+
 - `RefactorFailureKind` classifies source preflight, provider/transport/protocol/output, aggregate budget and local runtime failures. UI uses fixed safe messages; no error descriptions, response bodies, prompts or credentials are retained.
 - HTTP 401/403 and missing credentials stop the queue after the failing file; invalid configuration also stops. Later items are marked `notAttempted`, not sent. Rate limits/server/network errors remain per-file failures after the backend's existing retry policy; no extra retries or fallback added.
 - Snapshot hash mismatch, unsafe/unreadable paths, invalid UTF-8/NUL and input limit have distinct pre-transmission errors. Output requires terminal completion. Aggregate budget failures stop later sends; oversize individual output does not silently become an aggregate failure.

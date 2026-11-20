@@ -30,7 +30,7 @@ public enum RefactorFailureKind: String, Sendable, Codable {
     static func classify(_ error: any Error) -> Self {
         if let error = error as? Self { return error }
         switch error {
-        case ModelTransportError.httpStatus(let status):
+        case ModelTransportError.httpStatus(let status), ModelTransportError.retryableStatus(let status, _):
             return [401, 403].contains(status) ? .authentication : status == 429 ? .rateLimited : .server
         case ModelTransportError.truncatedStream: return .truncatedOutput
         case ModelTransportError.responseLimit, ModelTransportError.slowConsumer, CandidateError.outputLimit,

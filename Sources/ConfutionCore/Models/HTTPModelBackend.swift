@@ -2,6 +2,7 @@ import Foundation
 
 public enum ModelTransportError: Error, Sendable {
     case httpStatus(Int), responseLimit, truncatedStream, slowConsumer
+    case retryableStatus(Int, retryAfter: Double)
 }
 
 private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
@@ -124,6 +125,12 @@ public final class HTTPModelBackend: ModelBackend, Sendable {
 
     private func validate(_ response: URLResponse) throws {
         guard let response = response as? HTTPURLResponse else { throw ProviderError.invalidResponse }
-        guard (200..<300).contains(response.statusCode) else { throw ModelTransportError.httpStatus(response.statusCode) }
+        guard (200..<300).contains(response.statusCode) else {
+            if [429, 502, 503, 504].contains(response.statusCode),
+               let header = response.value(forHTTPHeaderField: "Retry-After"), let delay = RetryAfter.parse(header) {
+                throw ModelTransportError.retryableStatus(response.statusCode, retryAfter: delay)
+            }
+            throw ModelTransportError.httpStatus(response.statusCode)
+        }
     }
 }

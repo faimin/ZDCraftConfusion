@@ -35,6 +35,35 @@ private actor RetryWaits {
 }
 
 struct RetryingModelBackendTests {
+    @Test func honorsBoundedRetryAfterAndDoesNotRetryLongWaitOrPartialOutput() async throws {
+        let fixture = RetryFixture(failures: 1, error: ModelTransportError.retryableStatus(429, retryAfter: 7))
+        let waits = RetryWaits()
+        let backend = RetryingModelBackend(backend: fixture, sleep: { await waits.record($0) })
+        for try await _ in backend.generate(request) {}
+        #expect(await waits.values == [.seconds(7)])
+        for (delay, partial) in [(61.0, false), (7.0, true)] {
+            let rejected = RetryFixture(failures: 10, error: ModelTransportError.retryableStatus(503, retryAfter: delay), partial: partial)
+            await #expect(throws: (any Error).self) {
+                for try await _ in RetryingModelBackend(backend: rejected, sleep: { _ in }).generate(request) {}
+            }
+            #expect(await rejected.calls.count == 1)
+        }
+        for (code, delay) in [(401, 3.0), (500, 3.0), (503, Double.nan), (429, -1.0)] {
+            let rejected = RetryFixture(failures: 10, error: ModelTransportError.retryableStatus(code, retryAfter: delay))
+            await #expect(throws: (any Error).self) {
+                for try await _ in RetryingModelBackend(backend: rejected, sleep: { _ in }).generate(request) {}
+            }
+            #expect(await rejected.calls.count == 1)
+        }
+    }
+
+    @Test func parsesRetryAfterSecondsDatesAndRejectsMalformedHeaders() {
+        let now = Date(timeIntervalSince1970: 0)
+        #expect(RetryAfter.parse("12", now: now) == 12)
+        #expect(RetryAfter.parse("Thu, 01 Jan 1970 00:00:30 GMT", now: now) == 30)
+        #expect(RetryAfter.parse("Thu, 01 Jan 1970 00:00:00 GMT", now: Date(timeIntervalSince1970: 5)) == 0)
+        for value in ["-1", "1.5", "NaN", "1, 2", String(repeating: "9", count: 300)] { #expect(RetryAfter.parse(value, now: now) == nil) }
+    }
     private func waitForSignal(_ stream: AsyncStream<Void>) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { for await _ in stream { return }; throw CancellationError() }

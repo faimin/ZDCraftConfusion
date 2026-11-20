@@ -7,8 +7,8 @@ private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let path = request.url!.path
-        let status = path.contains("unauthorized") ? 401 : 200
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        let status = path.contains("unauthorized") ? 401 : path.contains("limited") ? 429 : 200
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: path.contains("limited") ? ["Retry-After": "9"] : nil)!, cacheStoragePolicy: .notAllowed)
         let body: String
         if path.hasSuffix("/models") { body = "{\"data\":[{\"id\":\"fixture\"}]}" }
         else if path.contains("ollama") { body = "{\"message\":{\"content\":\"你好\"},\"done\":false}\n{\"done\":true}\n" }
@@ -20,6 +20,15 @@ private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
 }
 
 struct HTTPModelBackendTests {
+    @Test func preservesOnlyNumericRetryAfterForRetryableHTTPStatus() async {
+        do {
+            for try await _ in backend(path: "limited").generate(.init(modelID: "fixture", systemPrompt: "s", input: "synthetic")) {}
+            Issue.record("Expected rate limit")
+        } catch ModelTransportError.retryableStatus(let status, let delay) {
+            #expect(status == 429)
+            #expect(delay == 9)
+        } catch { Issue.record("Expected typed retry metadata") }
+    }
     private func backend(path: String = "v1", kind: ProviderKind = .lmStudio, limit: Int = 1_048_576) -> HTTPModelBackend {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FixtureURLProtocol.self]
