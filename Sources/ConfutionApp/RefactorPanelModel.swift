@@ -31,7 +31,7 @@ import ConfutionCore
     private let checkpointStore: RefactorCheckpointStore
     private let gate: RefactorConsentGate
     private var checkpointInspection = UUID()
-    private let localGate = LocalRefactorConsentGate()
+    private let localGate: LocalRefactorConsentGate
     private var operation: Task<Void, Never>?
     private var token = UUID()
     private var preparation = UUID()
@@ -51,6 +51,7 @@ import ConfutionCore
           checkpointStore: RefactorCheckpointStore = RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints"))) {
         self.checkpointStore = checkpointStore
         gate = RefactorConsentGate(checkpointStore: checkpointStore)
+        localGate = LocalRefactorConsentGate(checkpointStore: checkpointStore)
         self.prepareApproval = prepareApproval
         self.loadPreview = loadPreview
         self.changeStore = changeStore
@@ -121,7 +122,14 @@ import ConfutionCore
             let request = UUID()
             preparation = request
             do {
-                let approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration)
+                let approval: LocalSourceConsent
+                let text = resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    guard let id = UUID(uuidString: text) else { throw ProviderError.invalidConfiguration }
+                    approval = try await localGate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), configuration: configuration)
+                } else {
+                    approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration, saveCheckpoint: saveCheckpoint)
+                }
                 guard preparation == request else { await localGate.discard(id: approval.id); return }
                 localConsent = approval
             } catch { status = "本机配置或选择范围无效，请重新选择模型与运行时。" }
@@ -247,6 +255,9 @@ import ConfutionCore
                 try Task.checkCancellation()
                 guard token == current else { return }
                 candidates = result.candidates
+                lastCheckpointID = result.checkpointID
+                await refreshCheckpoints()
+                guard token == current else { return }
                 failures = result.failures
                 status = "本机候选 \(candidates.count) 个，失败 \(failures.count) 个；类型/构建/行为未验证。"
             } catch {

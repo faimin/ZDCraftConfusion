@@ -3,6 +3,50 @@ import Testing
 @testable import ConfutionCore
 
 struct LocalRefactorConsentTests {
+    @Test func localCheckpointResumesOnlyRemainingFileAndBindsRuntime() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "struct A {}")
+        try directory.write("project/B.swift", "struct B {}")
+        let snapshot = try await ProjectScanner().scan(root: directory.url.appendingPathComponent("project"), options: .init())
+        let model = directory.url.appendingPathComponent("model.gguf")
+        try Data([71, 71, 85, 70, 3, 0, 0, 0] + [UInt8](repeating: 0, count: 16)).write(to: model)
+        let counter = directory.url.appendingPathComponent("calls").path
+        let runtime = try directory.write("runtime", """
+        #!/bin/sh
+        if [ "$1" = '--help' ]; then echo '--offline --single-turn --no-display-prompt --no-conversation --simple-io --color --model --file --n-predict --ctx-size'; exit 0; fi
+        count=0
+        [ ! -f '\(counter)' ] || count=$(cat '\(counter)')
+        count=$((count + 1))
+        echo "$count" > '\(counter)'
+        [ "$count" != 2 ] || exit 1
+        echo 'struct Candidate {}'
+        """)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime.path)
+        let config = try LocalModelConfiguration(name: "fixture", model: model, executable: runtime)
+        let store = RefactorCheckpointStore(directory: directory.url.appendingPathComponent("state"))
+        let gate = LocalRefactorConsentGate(checkpointStore: store)
+        let approval = try await gate.prepare(snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config, saveCheckpoint: true)
+        let first = try await gate.confirm(id: approval.id)
+        #expect(first.candidates.count == 1)
+        #expect(first.failures.map(\.relativePath) == ["B.swift"])
+        let id = try #require(first.checkpointID)
+        let resumed = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config)
+        #expect(resumed.paths == ["B.swift"])
+        #expect(resumed.restoredCandidates.count == 1)
+        try directory.write("project/A.swift", "changed after approval")
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: resumed.id) }
+        #expect(try String(contentsOfFile: counter, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "2")
+        try directory.write("project/A.swift", "struct A {}")
+        let fresh = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config)
+        let result = try await gate.confirm(id: fresh.id)
+        #expect(result.candidates.map(\.replacement.relativePath) == ["A.swift", "B.swift"])
+        #expect(try String(contentsOfFile: counter, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "3")
+        try Data("replaced runtime".utf8).write(to: runtime)
+        await #expect(throws: (any Error).self) {
+            _ = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config)
+        }
+    }
     @Test func immutableLocalApprovalBindsFilesAndRejectsReplacedExecutable() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

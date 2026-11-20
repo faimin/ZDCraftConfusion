@@ -1,5 +1,11 @@
 # Refactor checkpoint core validation
 
+## Local GGUF checkpoint integration
+- Local consent gate now independently supports opt-in per-file persistence and resume. Provenance uses a sorted encoded hash of saved local configuration and model/runtime file identities (device/inode/size/mtime), avoiding a cloud provider facade. Changing runtime identity rejects resume. Does not hash large weight bytes or claim malicious-local TOCTOU resistance.
+- Restored candidates count toward 32 MiB budget. Fresh local confirmation lists only remaining paths and persistence choice; confirm rechecks all live source, saved progress and selected asset identities after checkpoint I/O. No network backend or fallback involved. Existing worktree apply still requires separate preview/validation/approval.
+- Real isolated shell fixture advertises required CLI flags and produces synthetic candidates: first file succeeds, second fails, resume processes only the second; source change after approval blocks execution and runtime replacement blocks resume. This is not real llama.cpp/model validation.
+- `rtk proxy swift test`: **149 Core + 6 App = 155 passed**; release package built. GUI model-bookmark/real inference acceptance, staged/historical checkpoints, cross-process coordination and near-total budget fixture remain open.
+
 ## Explicit reviewed deletion
 - Summary now includes SHA-256 of exact serialized record bytes. `delete` validates schema/regular-file status and expected revision before removing only UUID.json. Candidate updates between inspection and confirmation block deletion. Corrupt/future/symlink records are not silently removed; no recursive cleanup or secure-erasure claim.
 - UI detail provides a separate destructive confirmation with project/model/progress. No approval or cancelled approval cannot delete; in-flight deletion cannot be interactively dismissed. Successful deletion leaves project, transaction backups and in-memory candidates untouched. Generation preparation is blocked while deletion approval is present.

@@ -25,7 +25,8 @@ struct RefactorPanelView: View {
             Picker("服务商", selection: $model.providerID) {
                 Text("请选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(model.providers) { Text($0.name).tag(Optional($0.id)) }
-            }.disabled(model.busy)
+             }.disabled(model.busy)
+            }
             Toggle("保存逐文件检查点（生成代码以本地明文保存）", isOn: $model.saveCheckpoint).disabled(model.busy)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
@@ -53,10 +54,8 @@ struct RefactorPanelView: View {
                     }
                 }.font(.caption)
             }
-            Text("恢复仍需重新确认；只发送剩余文件，不恢复语法通过或应用授权。检查点暂不支持本机/暂存/历史提交入口。")
+            Text("恢复仍需重新确认；只处理剩余文件，不恢复语法通过或应用授权。本机检查点绑定所选模型/运行时身份；暂存/历史提交入口尚不支持。")
                 .font(.caption).foregroundStyle(.secondary)
-            if let id = model.lastCheckpointID { Text("检查点：\(id.uuidString)").font(.caption).textSelection(.enabled) }
-            }
             HSplitView {
                 List(snapshot.files, selection: $model.paths) { file in
                     HStack {
@@ -132,6 +131,10 @@ struct RefactorPanelView: View {
                 Text("将执行：\(approval.executable.path)").textSelection(.enabled)
                 Text("项目：\(approval.snapshot.root.path)").textSelection(.enabled)
                 Text("以下文件全文会通过私有临时文件交给此程序。本应用不调用云端，但所选程序必须可信，离线参数不是网络沙盒。模型/程序文件身份会预检查；不保证对抗恶意本机竞态。生成结果只作候选，不自动应用。")
+                if approval.saveCheckpoint {
+                    Text("同意将生成代码作为本地明文检查点保存。已恢复候选 \(approval.restoredCandidates.count) 个，本次只处理下列 \(approval.paths.count) 个剩余文件；恢复不继承验证或写入授权。")
+                        .font(.caption)
+                }
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
