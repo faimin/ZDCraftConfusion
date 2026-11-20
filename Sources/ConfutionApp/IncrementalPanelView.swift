@@ -17,9 +17,12 @@ struct IncrementalPanelView: View {
                 Spacer()
                 Button("刷新 Git 状态") { refreshID = UUID() }.disabled(loading)
             }.padding(.horizontal)
-            Text("暂存区只用于发现路径，发送的是当前扫描的工作树全文；不读取暂存 blob 或指定提交基准。删除、冲突、扫描排除项不进入候选。刷新会清除旧选择与确认。")
+            Text("下方工作树候选发送当前扫描的全文；独立暂存/历史提交区域读取各自的 blob，不混用来源。删除、冲突、扫描排除项不进入工作树候选。刷新会清除旧选择与确认。")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
             if loading { ProgressView("查询 Git 状态…") }
+            DisclosureGroup("检查指定提交版本（独立来源，不应用）") {
+                GitCommitPreviewView(root: snapshot.root).id(refreshID)
+            }.padding(.horizontal)
             if let errorMessage { Text(errorMessage).foregroundStyle(.red).padding() }
             if let status {
                 DisclosureGroup("Git 状态（\(status.entries.count) 项，含不可处理项）") {

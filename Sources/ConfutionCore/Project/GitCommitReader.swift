@@ -1,0 +1,65 @@
+import Foundation
+
+public struct GitCommitBlob: Sendable {
+    public let commitID: String
+    public let relativePath: String
+    public let objectID: String
+    public let data: Data
+}
+
+/// Historical object access only; never checkout, filter conversion or fetch.
+public actor GitCommitReader {
+    public init() {}
+
+    public func resolve(root: URL, revision: String) async throws -> String {
+        guard !revision.isEmpty, revision.utf8.count <= 1024, !revision.hasPrefix("-"), !revision.contains("\0"), !revision.contains("\n") else {
+            throw GitStatusError.malformed
+        }
+        let output = try await run(["rev-parse", "--verify", "--end-of-options", revision + "^{commit}"], root: root, limit: 128)
+        guard let text = String(data: output, encoding: .utf8), text.hasSuffix("\n") else { throw GitStatusError.malformed }
+        let id = String(text.dropLast())
+        guard validID(id) else { throw GitStatusError.malformed }
+        return id
+    }
+
+    public func read(root: URL, commitID: String, relativePath: String, maxBytes: Int = 1_048_576) async throws -> GitCommitBlob {
+        try Task.checkCancellation()
+        guard validID(commitID), !relativePath.isEmpty, relativePath.utf8.count <= 4096, !relativePath.contains("\0"),
+              !relativePath.hasPrefix("/"), relativePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              maxBytes > 0, maxBytes <= 16_777_216 else { throw GitStatusError.malformed }
+        let prefixData = try await run(["rev-parse", "--show-prefix"], root: root, limit: 8192)
+        guard prefixData.last == 10, let prefix = String(data: prefixData.dropLast(), encoding: .utf8) else { throw GitStatusError.malformed }
+        let fullPath = prefix + relativePath
+        let records = try await run(["ls-tree", "-z", "--full-tree", commitID, "--", fullPath], root: root, limit: 16_384)
+        let items = records.split(separator: 0, omittingEmptySubsequences: false)
+        guard items.count == 2, items.last?.isEmpty == true, let record = items.first, let tab = record.firstIndex(of: 9),
+              String(data: record[record.index(after: tab)...], encoding: .utf8) == fullPath,
+              let header = String(data: record[..<tab], encoding: .utf8) else { throw GitStatusError.malformed }
+        let fields = header.split(separator: " ", omittingEmptySubsequences: false)
+        guard fields.count == 3, ["100644", "100755"].contains(fields[0]), fields[1] == "blob", validID(String(fields[2])) else { throw GitStatusError.malformed }
+        let objectID = String(fields[2])
+        let sizeData = try await run(["cat-file", "-s", objectID], root: root, limit: 128)
+        guard let value = String(data: sizeData, encoding: .utf8), let size = Int(value.trimmingCharacters(in: .newlines)), size >= 0 else { throw GitStatusError.malformed }
+        guard size <= maxBytes else { throw GitStatusError.limitExceeded }
+        let data = try await run(["cat-file", "blob", objectID], root: root, limit: maxBytes)
+        guard data.count == size else { throw GitStatusError.malformed }
+        return GitCommitBlob(commitID: commitID, relativePath: relativePath, objectID: objectID, data: data)
+    }
+
+    private func validID(_ id: String) -> Bool {
+        [40, 64].contains(id.count) && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private func run(_ arguments: [String], root: URL, limit: Int) async throws -> Data {
+        do {
+            let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),
+                arguments: ["--no-optional-locks", "--no-lazy-fetch", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"] + arguments,
+                directory: root, environment: ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"],
+                maxOutputBytes: limit, timeout: .seconds(15))
+            guard result.exitCode == 0 else { throw GitReadError.commandFailed }
+            return result.output
+        } catch OwnedProcessError.outputLimit { throw GitStatusError.limitExceeded }
+        catch OwnedProcessError.timedOut { throw GitReadError.timedOut }
+    }
+}

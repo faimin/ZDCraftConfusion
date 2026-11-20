@@ -5,31 +5,41 @@ import ConfutionCore
 struct StagedRefactorView: View {
     let root: URL
     let path: String
+    let commitID: String?
     @State private var providers: [ProviderConfiguration] = []
     @State private var providerID: UUID?
     @State private var approval: StagedSourceConsent?
     @State private var candidate: StagedCandidate?
-    @State private var status = "仅对所选索引全文生成候选；不改写索引或工作树。"
+    @State private var status = "仅对所选对象全文生成候选；不改写索引或工作树。"
     @State private var busy = false
     @State private var operation: Task<Void, Never>?
     @State private var requestID = UUID()
     @State private var gate = StagedCandidateGate()
 
+    init(root: URL, path: String, commitID: String? = nil) {
+        self.root = root
+        self.path = path
+        self.commitID = commitID
+        _gate = State(initialValue: commitID.map { StagedCandidateGate(commitID: $0) } ?? StagedCandidateGate())
+    }
+
+    private var sourceLabel: String { commitID == nil ? "暂存" : "提交" }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("暂存候选服务商", selection: $providerID) {
+            Picker("\(sourceLabel)候选服务商", selection: $providerID) {
                 Text("选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(providers) { Text($0.name).tag(Optional($0.id)) }
             }.disabled(busy)
             HStack {
-                Button("审阅暂存源码发送…") { prepare() }.disabled(busy || providerID == nil)
+                Button("审阅\(sourceLabel)源码发送…") { prepare() }.disabled(busy || providerID == nil)
                 if busy { ProgressView().controlSize(.small); Button("取消") { cancel() } }
             }
             Text(status).font(.caption).foregroundStyle(.secondary)
             if let candidate {
-                Text("暂存候选 · blob \(candidate.objectID)").font(.caption)
+                Text("\(sourceLabel)候选 · blob \(candidate.objectID)").font(.caption)
                 HSplitView {
-                    code("索引原文", candidate.original)
+                    code("\(sourceLabel)原文", candidate.original)
                     code("AI 候选（未验证）", candidate.replacement)
                 }.frame(height: 180)
             }
@@ -41,18 +51,19 @@ struct StagedRefactorView: View {
         .onDisappear { cancel() }
         .sheet(item: $approval) { consent in
             VStack(alignment: .leading, spacing: 12) {
-                Text("确认发送暂存源码").font(.title2)
+                Text("确认发送\(sourceLabel)源码").font(.title2)
+                if let commitID = consent.commitID { Text("固定提交：\(commitID)").textSelection(.enabled) }
                 Text("项目：\(consent.root.path)").textSelection(.enabled)
                 Text("路径：\(consent.relativePath)")
-                Text("索引对象：\(consent.objectID)").textSelection(.enabled)
+                Text("Blob 对象：\(consent.objectID)").textSelection(.enabled)
                 Text("端点：\(consent.provider.baseURL.absoluteString)").textSelection(.enabled)
                 Text("模型：\(consent.provider.modelID)")
-                Text("发送的是此索引版本全文，不含未暂存修改，可能产生费用。索引变化会阻断执行。仅生成未验证候选，不写入索引或工作树；此入口暂不自动重试、不支持本机文件模型。")
-                code("将发送的索引文本", consent.original)
+                Text("发送的是所选\(sourceLabel)版本全文，不使用工作树文本，可能产生费用。执行前重读所选对象；暂存源变化会阻断执行，提交源固定为上述提交 ID。仅生成未验证候选，不写入索引或工作树；此入口暂不自动重试、不支持本机文件模型。")
+                code("将发送的\(sourceLabel)文本", consent.original)
                 HStack {
                     Button("取消", role: .cancel) { cancel() }
                     Spacer()
-                    Button("确认发送暂存文本") { confirm(consent) }
+                    Button("确认发送\(sourceLabel)文本") { confirm(consent) }
                 }
             }.padding(24).frame(width: 700, height: 500)
         }
@@ -110,7 +121,7 @@ struct StagedRefactorView: View {
                 try Task.checkCancellation()
                 guard requestID == request else { return }
                 candidate = value
-                status = "暂存候选已生成。语法/类型/构建/行为未验证；没有应用入口，不修改未暂存内容。"
+                status = "\(sourceLabel)候选已生成。语法/类型/构建/行为未验证；没有应用入口，不修改未暂存内容。"
             } catch {
                 await gate.discard(id: consent.id)
                 if requestID == request { status = "暂存生成停止或失败；未修改索引或工作树。" }

@@ -19,6 +19,25 @@ private actor IndexEchoBackend: ModelBackend {
 }
 
 struct StagedCandidateGateTests {
+    @Test func historicalConsentPinsCommitAndNeverReadsCurrentIndex() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        try directory.write("A.swift", "struct Historical {}")
+        try await git(["add", "."], root: directory.url)
+        try await git(["-c", "user.name=Fixture", "-c", "user.email=f@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture", "--no-gpg-sign"], root: directory.url)
+        let commit = try await GitCommitReader().resolve(root: directory.url, revision: "HEAD")
+        try directory.write("A.swift", "struct CurrentSecret {}")
+        try await git(["add", "."], root: directory.url)
+        let gate = StagedCandidateGate(commitID: commit)
+        let consent = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        #expect(consent.commitID == commit)
+        let backend = IndexEchoBackend()
+        let candidate = try await gate.confirm(id: consent.id, backend: backend)
+        #expect(await backend.inputs == ["struct Historical {}"])
+        #expect(candidate.commitID == commit)
+        #expect(candidate.provenance.templateVersion == "refactor-v1-commit")
+    }
     @Test func revocationDuringSuspendedPreflightPreventsTransmission() async throws {
         let reached = AsyncStream<Void>.makeStream()
         let resume = AsyncStream<Void>.makeStream()

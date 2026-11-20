@@ -1,6 +1,7 @@
 import Foundation
 
 public struct StagedSourceConsent: Sendable, Identifiable {
+    public let commitID: String?
     public let id: UUID
     public let root: URL
     public let relativePath: String
@@ -12,6 +13,7 @@ public struct StagedSourceConsent: Sendable, Identifiable {
 /// Intentionally not FileReplacement/RefactorCandidate: it must not enter the
 /// working-tree apply pipeline or erase unstaged edits by accident.
 public struct StagedCandidate: Sendable {
+    public let commitID: String?
     public let relativePath: String
     public let objectID: String
     public let original: Data
@@ -23,11 +25,21 @@ public actor StagedCandidateGate {
     private var pending: StagedSourceConsent?
     private var active: UUID?
     private let read: @Sendable (URL, String) async throws -> GitIndexBlob
+    private let commitID: String?
     public init() {
+        commitID = nil
         let reader = GitIndexReader()
         read = { try await reader.read(projectRoot: $0, relativePath: $1) }
     }
-    init(read: @escaping @Sendable (URL, String) async throws -> GitIndexBlob) { self.read = read }
+    public init(commitID: String) {
+        self.commitID = commitID
+        let reader = GitCommitReader()
+        read = { root, path in
+            let blob = try await reader.read(root: root, commitID: commitID, relativePath: path)
+            return GitIndexBlob(relativePath: blob.relativePath, objectID: blob.objectID, data: blob.data)
+        }
+    }
+    init(read: @escaping @Sendable (URL, String) async throws -> GitIndexBlob) { self.read = read; commitID = nil }
 
     public func prepare(root: URL, relativePath: String, provider: ProviderConfiguration) async throws -> StagedSourceConsent {
         pending = nil
@@ -40,7 +52,7 @@ public actor StagedCandidateGate {
         guard preparation == request, !blob.data.contains(0), String(data: blob.data, encoding: .utf8) != nil else {
             throw ProviderError.invalidConfiguration
         }
-        let approval = StagedSourceConsent(id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider)
+        let approval = StagedSourceConsent(commitID: commitID, id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider)
         pending = approval
         return approval
     }
@@ -74,10 +86,10 @@ public actor StagedCandidateGate {
             if event == .finished { finished = true; break }
         }
         guard finished else { throw ModelTransportError.truncatedStream }
-        let provenance = CandidateProvenance(providerID: approval.provider.id, modelID: approval.provider.modelID, templateVersion: "refactor-v1-index")
+        let provenance = CandidateProvenance(providerID: approval.provider.id, modelID: approval.provider.modelID, templateVersion: commitID == nil ? "refactor-v1-index" : "refactor-v1-commit")
         let extracted = try RefactorCandidate.extract(output: output, relativePath: approval.relativePath,
             originalSHA256: FileDigest.sha256(approval.original), provenance: provenance)
-        return StagedCandidate(relativePath: approval.relativePath, objectID: approval.objectID, original: approval.original,
+        return StagedCandidate(commitID: commitID, relativePath: approval.relativePath, objectID: approval.objectID, original: approval.original,
             replacement: extracted.replacement.replacement, provenance: provenance)
     }
 }

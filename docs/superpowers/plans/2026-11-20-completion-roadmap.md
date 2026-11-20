@@ -21,3 +21,8 @@ Binding scope: `../specs/2026-11-19-confution-functional-design.md` and `../spec
 - Foundation, consent/candidates, Swift parse-only/manual single-file apply, working-tree Git and bounded retry are committed. Last prior commit `320e975`.
 - Installed-file inventory and selection UI are being added; runtime integration remains next. All other exit criteria above remain open unless separately evidenced.
 - No automatic downloads, paid requests, pushes/merges, real-project experimental writes or original-program sample writes are authorized by this tracker.
+
+## Execution ledger — continued implementation
+- Git historical source slice: local-only commit resolution and bounded regular-file blob reads; fixed commit identity carried through independent source consent and candidate provenance. Historical candidate UI never applies to index/worktree. `swift test`: 126 Core + 4 App = 130 passed; release packaging succeeded. Baseline diff is NOT completed by historical inspection alone.
+- Ruling: reuse the existing non-applicable staged candidate gate with an explicit optional commit ID rather than route historical data through working-tree snapshots — preserves source identity and prevents writes; naming remains staged for source compatibility, while UI explicitly labels the selected source.
+- Current remaining scope is still §7–18 above, including real model/GUI acceptance and language-specific tooling. Do not infer overall completion from the test count.
