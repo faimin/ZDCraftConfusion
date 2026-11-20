@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 private actor SyntaxProcessPermit {
     static let shared = SyntaxProcessPermit()
@@ -63,54 +62,32 @@ public actor SwiftSyntaxValidator {
         }
         guard URL(fileURLWithPath: candidate.replacement.relativePath).pathExtension.lowercased() == "swift" else { return result(.unsupported) }
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { return result(.unavailable) }
-        let probe = Process()
-        probe.executableURL = executable
-        probe.arguments = ["swiftc", "--version"]
-        probe.standardInput = FileHandle.nullDevice
-        probe.standardOutput = FileHandle.nullDevice
-        probe.standardError = FileHandle.nullDevice
-        probe.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        defer {
-            if probe.isRunning { kill(probe.processIdentifier, SIGKILL); probe.waitUntilExit() }
-        }
-        do { try probe.run() } catch { return result(.unavailable) }
-        let probeDeadline = ContinuousClock.now.advanced(by: timeout)
-        while probe.isRunning {
-            try Task.checkCancellation()
-            if ContinuousClock.now >= probeDeadline { return result(.timedOut) }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        guard probe.terminationReason == .exit, probe.terminationStatus == 0 else { return result(.unavailable) }
+        do {
+            let probe = try await OwnedProcessRunner.run(executable: executable, arguments: ["swiftc", "--version"],
+                directory: FileManager.default.temporaryDirectory, maxOutputBytes: 65_536, timeout: timeout)
+            guard probe.exitCode == 0 else { return result(.unavailable) }
+        } catch is CancellationError { throw CancellationError() }
+        catch OwnedProcessError.timedOut { return result(.timedOut) }
+        catch { return result(.unavailable) }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ConfutionParse-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let source = directory.appendingPathComponent("Candidate.swift")
-        let process = Process()
         defer {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
             try? FileManager.default.removeItem(at: source)
             try? FileManager.default.removeItem(at: directory)
         }
         try data.write(to: source, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
-        process.executableURL = executable
-        process.arguments = ["swiftc", "-frontend", "-parse", source.path]
-        process.currentDirectoryURL = directory
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
         // Do not inherit plugin/search-path/compiler-injection environment overrides.
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path, "TMPDIR": directory.path]
-        do { try process.run() }
-        catch { return result(.unavailable) }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while process.isRunning {
+        do {
+            let process = try await OwnedProcessRunner.run(executable: executable,
+                arguments: ["swiftc", "-frontend", "-parse", source.path], directory: directory,
+                environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path, "TMPDIR": directory.path],
+                maxOutputBytes: 65_536, timeout: timeout)
             try Task.checkCancellation()
-            if clock.now >= deadline { return result(.timedOut) }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        try Task.checkCancellation()
-        guard process.terminationReason == .exit else { return result(.unavailable) }
-        return result(process.terminationStatus == 0 ? .passed : .failed)
+            return result(process.exitCode == 0 ? .passed : .failed)
+        } catch is CancellationError { throw CancellationError() }
+        catch OwnedProcessError.timedOut { return result(.timedOut) }
+        catch { return result(.unavailable) }
     }
 }
