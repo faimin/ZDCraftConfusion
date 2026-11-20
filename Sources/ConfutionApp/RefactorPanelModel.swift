@@ -26,6 +26,8 @@ import ConfutionCore
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
     var checkpointSummary: RefactorCheckpointSummary?
+    var checkpointDeletion: RefactorCheckpointSummary?
+    var isDeletingCheckpoint = false
     private let checkpointStore: RefactorCheckpointStore
     private let gate: RefactorConsentGate
     private var checkpointInspection = UUID()
@@ -85,7 +87,35 @@ import ConfutionCore
         }
     }
 
+    func prepareCheckpointDeletion() {
+        guard !busy, !isApplying, !isDeletingCheckpoint, consent == nil, localConsent == nil,
+              let summary = checkpointSummary,
+              UUID(uuidString: resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) == summary.id else { return }
+        checkpointDeletion = summary
+    }
+
+    func cancelCheckpointDeletion() {
+        guard !isDeletingCheckpoint else { return }
+        checkpointDeletion = nil
+    }
+
+    func confirmCheckpointDeletion(_ summary: RefactorCheckpointSummary) async {
+        guard !busy, !isApplying, !isDeletingCheckpoint,
+              checkpointDeletion?.id == summary.id, checkpointDeletion?.revision == summary.revision else { return }
+        isDeletingCheckpoint = true
+        defer { isDeletingCheckpoint = false; checkpointDeletion = nil }
+        do {
+            try await checkpointStore.delete(id: summary.id, expectedRevision: summary.revision)
+            if checkpointSummary?.id == summary.id { checkpointSummary = nil }
+            if lastCheckpointID == summary.id { lastCheckpointID = nil }
+            if UUID(uuidString: resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) == summary.id { resumeCheckpointText = "" }
+            await refreshCheckpoints()
+            status = "已删除所选检查点；项目、事务备份和内存候选均未修改。不保证磁盘安全擦除。"
+        } catch { status = "未删除：记录已变化、损坏或不可访问；请重新检查详情。" }
+    }
+
     func prepare(_ snapshot: ProjectSnapshot) async {
+        guard checkpointDeletion == nil, !isDeletingCheckpoint else { return }
         if useLocalModel {
             guard !busy, !isApplying, let configuration = localModels.first(where: { $0.id == localModelID }) else { return }
             let request = UUID()
@@ -171,6 +201,7 @@ import ConfutionCore
 
     func reset() {
         guard !isApplying else { return }
+        if !isDeletingCheckpoint { checkpointDeletion = nil }
         checkpointInspection = UUID()
         checkpointSummary = nil
         discardApplication()

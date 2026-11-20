@@ -46,6 +46,8 @@ struct RefactorPanelView: View {
                     Text("模型：\(summary.provenance.modelID) · 模板：\(summary.provenance.templateVersion)")
                     Text("服务 UUID：\(summary.provenance.providerID)").textSelection(.enabled)
                     Text("已完成 \(summary.completedCount)/\(summary.paths.count) · 候选 \(summary.candidateBytes) 字节")
+                    Button("删除此检查点…", role: .destructive) { model.prepareCheckpointDeletion() }
+                        .disabled(model.busy || model.isDeletingCheckpoint)
                     DisclosureGroup("原选择范围") {
                         ScrollView { LazyVStack(alignment: .leading) { ForEach(summary.paths, id: \.self) { Text($0) } } }.frame(maxHeight: 100)
                     }
@@ -107,6 +109,22 @@ struct RefactorPanelView: View {
         .onChange(of: snapshot) { _, _ in model.reset() }
         .onChange(of: model.useLocalModel) { _, _ in model.reset() }
         .onChange(of: model.localModelID) { _, _ in model.reset() }
+        .sheet(item: $model.checkpointDeletion, onDismiss: { model.cancelCheckpointDeletion() }) { summary in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("确认删除本地检查点").font(.title2)
+                Text(summary.id.uuidString).textSelection(.enabled)
+                Text(summary.root.path).textSelection(.enabled)
+                Text("模型：\(summary.provenance.modelID) · 已完成 \(summary.completedCount)/\(summary.paths.count) · 候选 \(summary.candidateBytes) 字节")
+                Text("仅删除这条本地续作记录，之后不能从它恢复。不会删除项目源码、事务备份或内存候选。不保证磁盘安全擦除；记录变化会阻断删除。")
+                HStack {
+                    Button("取消", role: .cancel) { model.cancelCheckpointDeletion() }.disabled(model.isDeletingCheckpoint)
+                    Spacer()
+                    Button("确认删除此记录", role: .destructive) { Task { await model.confirmCheckpointDeletion(summary) } }
+                        .disabled(model.isDeletingCheckpoint)
+                }
+            }.padding(24).frame(width: 640)
+                .interactiveDismissDisabled(model.isDeletingCheckpoint)
+        }
         .sheet(item: $model.localConsent) { approval in
             VStack(alignment: .leading, spacing: 12) {
                 Text("确认本机源码处理").font(.title2)

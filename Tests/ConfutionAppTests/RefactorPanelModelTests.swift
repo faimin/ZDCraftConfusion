@@ -4,6 +4,35 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func checkpointDeletionRequiresReviewedApprovalAndDoesNotClearCandidates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("original".utf8).write(to: root.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: root, options: .init())
+        let store = RefactorCheckpointStore(directory: root.appendingPathComponent("state"))
+        let provenance = CandidateProvenance(providerID: UUID(), modelID: "fixture", templateVersion: "v1")
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: provenance)
+        let model = RefactorPanelModel(checkpointStore: store)
+        model.resumeCheckpointText = id.uuidString
+        await model.inspectCheckpoint()
+        let summary = try #require(model.checkpointSummary)
+        await model.confirmCheckpointDeletion(summary)
+        #expect(try await store.identifiers() == [id])
+        model.prepareCheckpointDeletion()
+        #expect(model.checkpointDeletion?.id == id)
+        model.cancelCheckpointDeletion()
+        await model.confirmCheckpointDeletion(summary)
+        #expect(try await store.identifiers() == [id])
+        let candidate = try RefactorCandidate.extract(output: "candidate", relativePath: "A.swift", originalSHA256: snapshot.files[0].sha256, provenance: provenance)
+        model.candidates = [candidate]
+        model.prepareCheckpointDeletion()
+        await model.confirmCheckpointDeletion(summary)
+        #expect(try await store.identifiers().isEmpty)
+        #expect(model.candidates.count == 1)
+        #expect(model.resumeCheckpointText.isEmpty)
+        #expect(model.checkpointDeletion == nil)
+    }
     @Test func checkpointDetailsDoNotRestoreCandidatesOrApproveTransmission() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

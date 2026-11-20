@@ -1,5 +1,11 @@
 # Refactor checkpoint core validation
 
+## Explicit reviewed deletion
+- Summary now includes SHA-256 of exact serialized record bytes. `delete` validates schema/regular-file status and expected revision before removing only UUID.json. Candidate updates between inspection and confirmation block deletion. Corrupt/future/symlink records are not silently removed; no recursive cleanup or secure-erasure claim.
+- UI detail provides a separate destructive confirmation with project/model/progress. No approval or cancelled approval cannot delete; in-flight deletion cannot be interactively dismissed. Successful deletion leaves project, transaction backups and in-memory candidates untouched. Generation preparation is blocked while deletion approval is present.
+- Two Core fixtures cover changed revision, unrelated record/source preservation, corrupt/symlink refusal and cancellation; one App fixture covers no approval/cancel/success and memory candidate retention. All fixtures isolated, no actual user checkpoint deletion performed.
+- Final `rtk proxy swift test`: **148 Core + 6 App = 154 passed**. Release package and diff check succeeded. Hash check/removal serialize with this actor, not hostile external writers; no cross-process atomic compare-and-unlink claim. GUI manual flow remains unverified.
+
 ## Detail inspection and progress-race hardening
 - Explicit detail action reads one validated record (not every candidate file in history). Shows root/model/provider UUID/template, original scope, completed count and candidate bytes. Does not open the project, return code bodies, restore candidates or grant permission. Stale detail results cannot survive reset or selection change.
 - Reproduced checkpoint progress mutation after resume approval: prior confirm revalidated live source but ignored changed saved completion, leading to a repeated request before duplicate-write rejection. Confirm now compares remaining paths and exact restored candidates before calling backend. RED→GREEN regression proves zero backend calls. Separate live-source-after-approval regression also proves no sends.

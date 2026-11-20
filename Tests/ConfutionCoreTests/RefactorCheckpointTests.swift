@@ -3,6 +3,50 @@ import Testing
 @testable import ConfutionCore
 
 struct RefactorCheckpointTests {
+    @Test func reviewedDeletionRejectsChangedRecordAndPreservesOtherFiles() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url.appendingPathComponent("project"), options: .init())
+        let provenance = CandidateProvenance(providerID: UUID(), modelID: "fixture", templateVersion: "v1")
+        let state = directory.url.appendingPathComponent("state")
+        let store = RefactorCheckpointStore(directory: state)
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: provenance)
+        let other = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: provenance)
+        let before = try await store.summary(id: id)
+        try await store.record(.extract(output: "candidate", relativePath: "A.swift", originalSHA256: snapshot.files[0].sha256, provenance: provenance), id: id)
+        await #expect(throws: (any Error).self) { try await store.delete(id: id, expectedRevision: before.revision) }
+        let current = try await store.summary(id: id)
+        #expect(current.revision != before.revision)
+        try await store.delete(id: id, expectedRevision: current.revision)
+        #expect(try await store.identifiers() == [other])
+        #expect(try String(contentsOf: directory.url.appendingPathComponent("project/A.swift"), encoding: .utf8) == "original")
+        #expect(try await store.summary(id: other).completedCount == 0)
+    }
+
+    @Test func deletionRejectsCorruptionSymlinkAndPreCancellation() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url.appendingPathComponent("project"), options: .init())
+        let store = RefactorCheckpointStore(directory: directory.url.appendingPathComponent("state"))
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        let summary = try await store.summary(id: id)
+        let file = directory.url.appendingPathComponent("state/\(id).json")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await store.delete(id: id, expectedRevision: summary.revision)
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        try Data("broken".utf8).write(to: file)
+        await #expect(throws: (any Error).self) { try await store.delete(id: id, expectedRevision: summary.revision) }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "broken")
+        try FileManager.default.removeItem(at: file)
+        let target = try directory.write("keep", "do not delete")
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        await #expect(throws: (any Error).self) { try await store.delete(id: id, expectedRevision: summary.revision) }
+        #expect(try String(contentsOf: target, encoding: .utf8) == "do not delete")
+    }
     @Test func summaryShowsScopeAndProgressWithoutAuthorizingOrReadingProject() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

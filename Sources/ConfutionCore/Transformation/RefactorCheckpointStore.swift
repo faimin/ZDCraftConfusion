@@ -12,6 +12,7 @@ public struct RefactorCheckpointSummary: Sendable, Identifiable {
     public let provenance: CandidateProvenance
     public let completedCount: Int
     public let candidateBytes: Int
+    public let revision: String
 }
 
 /// Local candidate storage, never a persisted authorization or validation pass.
@@ -39,9 +40,20 @@ public actor RefactorCheckpointStore {
     /// grant consent, return source bodies, or assert that it can be resumed.
     public func summary(id: UUID) throws -> RefactorCheckpointSummary {
         try Task.checkCancellation()
-        let record = try load(id)
+        let (record, revision) = try loadWithRevision(id)
         return .init(id: record.id, root: record.root, paths: record.files.map(\.relativePath), provenance: record.provenance,
-            completedCount: record.candidates.count, candidateBytes: record.candidates.reduce(0) { $0 + $1.data.count })
+            completedCount: record.candidates.count, candidateBytes: record.candidates.reduce(0) { $0 + $1.data.count }, revision: revision)
+    }
+
+    /// Removes only the exact reviewed valid record. No recursive cleanup or
+    /// secure-erasure claim. Serialized with this store's writes, not external
+    /// processes; hash preflight is not a hostile-filesystem atomic transaction.
+    public func delete(id: UUID, expectedRevision: String) throws {
+        try Task.checkCancellation()
+        let (_, revision) = try loadWithRevision(id)
+        guard revision == expectedRevision else { throw ProviderError.invalidConfiguration }
+        try Task.checkCancellation()
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("\(id).json"))
     }
 
     public func identifiers() throws -> [UUID] {
@@ -112,6 +124,10 @@ public actor RefactorCheckpointStore {
     }
 
     private func load(_ id: UUID) throws -> Record {
+        try loadWithRevision(id).0
+    }
+
+    private func loadWithRevision(_ id: UUID) throws -> (Record, String) {
         let file = directory.appendingPathComponent("\(id).json")
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw ProviderError.invalidConfiguration }
@@ -125,7 +141,7 @@ public actor RefactorCheckpointStore {
         let record = try JSONDecoder().decode(Record.self, from: bytes)
         guard record.id == id else { throw ProviderError.invalidConfiguration }
         try validate(record)
-        return record
+        return (record, FileDigest.sha256(bytes))
     }
 
     private func validate(_ record: Record) throws {
