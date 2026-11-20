@@ -5,6 +5,9 @@ import ConfutionCore
 struct GitCommitPreviewView: View {
     let root: URL
     @State private var revision = "HEAD"
+    @State private var baseRevision = "HEAD~1"
+    @State private var changes: [GitBaselineEntry] = []
+    @State private var baselineID: String?
     @State private var path = ""
     @State private var blob: GitCommitBlob?
     @State private var message = "输入提交/分支/标签和项目相对路径。解析后固定提交 ID；不 checkout、不联网、不写入项目。"
@@ -15,6 +18,23 @@ struct GitCommitPreviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("提交、分支或标签", text: $revision).disabled(busy)
+            TextField("比较基准提交", text: $baseRevision).disabled(busy)
+            Button("列出基准 → 目标提交差异") { compare() }.disabled(busy)
+            if let baselineID {
+                Text("固定基准：\(baselineID)").font(.caption).textSelection(.enabled)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(changes) { entry in
+                            HStack {
+                                Text(entry.change).monospaced()
+                                Button(entry.path) { path = entry.path }
+                                    .disabled(!entry.canReadTargetBlob)
+                                if !entry.canReadTargetBlob { Text("删除/子模块/符号链接：仅报告").font(.caption) }
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 100)
+            }
             TextField("项目相对文件路径", text: $path).disabled(busy)
             HStack {
                 Button("读取并固定提交版本") { load() }.disabled(busy || path.isEmpty)
@@ -31,11 +51,12 @@ struct GitCommitPreviewView: View {
             }
         }
         .onChange(of: revision) { _, _ in invalidate() }
-        .onChange(of: path) { _, _ in invalidate() }
+        .onChange(of: baseRevision) { _, _ in invalidate() }
+        .onChange(of: path) { _, _ in cancel(); blob = nil }
         .onDisappear { cancel() }
     }
 
-    private func invalidate() { cancel(); blob = nil }
+    private func invalidate() { cancel(); blob = nil; changes = []; baselineID = nil; pinnedTarget = nil }
     private func cancel() { request = UUID(); operation?.cancel(); operation = nil; busy = false }
     private func load() {
         cancel()
@@ -43,6 +64,7 @@ struct GitCommitPreviewView: View {
         request = token
         let revision = revision
         let path = path
+        let fixedTarget = pinnedTarget
         busy = true
         blob = nil
         operation = Task {
@@ -53,7 +75,9 @@ struct GitCommitPreviewView: View {
             }
             do {
                 let reader = GitCommitReader()
-                let commit = try await reader.resolve(root: root, revision: revision)
+                let commit: String
+                if let fixedTarget { commit = fixedTarget }
+                else { commit = try await reader.resolve(root: root, revision: revision) }
                 let value = try await reader.read(root: root, commitID: commit, relativePath: path)
                 try Task.checkCancellation()
                 guard request == token else { return }
@@ -68,4 +92,39 @@ struct GitCommitPreviewView: View {
             }
         }
     }
+
+    private func compare() {
+        invalidate()
+        let token = UUID()
+        request = token
+        let base = baseRevision
+        let target = revision
+        busy = true
+        operation = Task {
+            let access = root.startAccessingSecurityScopedResource()
+            defer {
+                if access { root.stopAccessingSecurityScopedResource() }
+                if request == token { busy = false; operation = nil }
+            }
+            do {
+                let reader = GitCommitReader()
+                let baseID = try await reader.resolve(root: root, revision: base)
+                let targetID = try await reader.resolve(root: root, revision: target)
+                let value = try await reader.changes(root: root, baseCommitID: baseID, targetCommitID: targetID)
+                try Task.checkCancellation()
+                guard request == token else { return }
+                // Replace symbolic target with its immutable ID. Updating the
+                // text would invoke onChange and discard the result, so keep
+                // the pinned ID separately for subsequent object reads.
+                pinnedTarget = targetID
+                baselineID = baseID
+                changes = value
+                message = "目标提交：\(targetID) · \(value.count) 项；不检测重命名相似度。选择路径后读取目标 blob；二进制仅报告，不发送。"
+            } catch {
+                if request == token, !Task.isCancelled { message = "基准查询失败；未 fetch、未执行 diff 驱动、未写入项目。" }
+            }
+        }
+    }
+
+    @State private var pinnedTarget: String?
 }

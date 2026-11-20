@@ -50,6 +50,16 @@ public actor GitCommitReader {
         [40, 64].contains(id.count) && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
+    public func changes(root: URL, baseCommitID: String, targetCommitID: String) async throws -> [GitBaselineEntry] {
+        try Task.checkCancellation()
+        guard validID(baseCommitID), validID(targetCommitID) else { throw GitStatusError.malformed }
+        // --relative excludes paths outside a nested project. --no-renames
+        // avoids similarity content reads; raw object IDs pin both versions.
+        let output = try await run(["diff-tree", "--no-commit-id", "--raw", "-r", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--relative",
+            baseCommitID, targetCommitID, "--", "."], root: root, limit: 16_777_216)
+        return try GitBaselineDiff.parse(output)
+    }
+
     private func run(_ arguments: [String], root: URL, limit: Int) async throws -> Data {
         do {
             let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),
