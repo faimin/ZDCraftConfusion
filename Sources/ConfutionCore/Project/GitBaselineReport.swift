@@ -1,7 +1,7 @@
 import Foundation
 
 public enum GitBlobClassification: String, Sendable {
-    case text, binary, oversized, unsupported, unavailable
+    case text, binary, oversized, unsupported, unavailable, lfsPointer
 }
 
 public struct GitBaselineReportItem: Sendable, Identifiable {

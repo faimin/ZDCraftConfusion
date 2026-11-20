@@ -109,6 +109,7 @@ public actor GitCommitReader {
                     remaining += maxBlobBytes - blob.data.count
                     guard blob.objectID == objectID else { throw GitStatusError.malformed }
                     if blob.data.contains(0) || String(data: blob.data, encoding: .utf8) == nil { classification = .binary }
+                    if GitLFSPointer.inspect(blob.data) != .notPointer { classification = .lfsPointer; break }
                 } catch is CancellationError { throw CancellationError() }
                 catch GitStatusError.limitExceeded { classification = .oversized; break }
                 catch { classification = .unavailable; break }

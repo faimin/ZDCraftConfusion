@@ -113,6 +113,10 @@ struct GitCommitPreviewView: View {
                 let value = try await reader.read(root: root, commitID: commit, relativePath: path)
                 try Task.checkCancellation()
                 guard request == token else { return }
+                guard GitLFSPointer.inspect(value.data) == .notPointer else {
+                    message = "所选对象为 LFS 指针或不支持的指针格式；不是实际源码，未读取资源、未发送。"
+                    return
+                }
                 guard !value.data.contains(0), String(data: value.data, encoding: .utf8) != nil else {
                     message = "提交对象不是支持的 UTF-8 文本；未显示、未发送。"
                     return
@@ -167,6 +171,7 @@ struct GitCommitPreviewView: View {
         case .oversized: "超限（未完整读取）"
         case .unsupported: "符号链接/子模块（不读取）"
         case .unavailable: "对象不可用（未 fetch）"
+        case .lfsPointer: "LFS 指针（未读取实际资源，不发送）"
         }
     }
 

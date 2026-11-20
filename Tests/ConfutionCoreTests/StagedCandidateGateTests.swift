@@ -19,6 +19,15 @@ private actor IndexEchoBackend: ModelBackend {
 }
 
 struct StagedCandidateGateTests {
+    @Test func lfsPointerCannotBeApprovedAsSource() async throws {
+        let pointer = Data("version https://git-lfs.github.com/spec/v1\noid sha256:\(String(repeating: "a", count: 64))\nsize 123\n".utf8)
+        let gate = StagedCandidateGate(read: { _, path in
+            GitIndexBlob(relativePath: path, objectID: String(repeating: "a", count: 40), data: pointer)
+        })
+        await #expect(throws: ProviderError.invalidConfiguration) {
+            _ = try await gate.prepare(root: URL(fileURLWithPath: "/synthetic"), relativePath: "A.swift", provider: provider)
+        }
+    }
     @Test func historicalConsentPinsCommitAndNeverReadsCurrentIndex() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

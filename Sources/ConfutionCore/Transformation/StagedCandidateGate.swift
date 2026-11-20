@@ -49,7 +49,8 @@ public actor StagedCandidateGate {
         try provider.validate()
         let blob = try await read(root, relativePath)
         try Task.checkCancellation()
-        guard preparation == request, !blob.data.contains(0), String(data: blob.data, encoding: .utf8) != nil else {
+        guard preparation == request, !blob.data.contains(0), String(data: blob.data, encoding: .utf8) != nil,
+              GitLFSPointer.inspect(blob.data) == .notPointer else {
             throw ProviderError.invalidConfiguration
         }
         let approval = StagedSourceConsent(commitID: commitID, id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider)

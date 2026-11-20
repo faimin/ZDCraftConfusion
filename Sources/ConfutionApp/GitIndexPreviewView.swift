@@ -36,6 +36,10 @@ struct GitIndexPreviewView: View {
                 let blob = try await GitIndexReader().read(projectRoot: root, relativePath: path)
                 try Task.checkCancellation()
                 guard selectedPath == path else { return }
+                guard GitLFSPointer.inspect(blob.data) == .notPointer else {
+                    status = "LFS 指针（或不支持的指针格式）：不是实际源码，未读取资源、未发送。"
+                    return
+                }
                 guard !blob.data.contains(0), let text = String(data: blob.data, encoding: .utf8) else {
                     status = "索引内容不是受支持的 UTF-8 文本；未显示、未发送。"
                     return
