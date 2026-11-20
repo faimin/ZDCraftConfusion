@@ -1,0 +1,23 @@
+# Full capability completion tracker
+
+User request: implement every remaining capability and direct installed-model usage. This tracker preserves the complete scope; it does not assert a delivery date or full implementation. Continue in this feature branch with tests and focused commits. No repeated phase approval required; external side effects still require authorization.
+
+Binding scope: `../specs/2026-11-19-confution-functional-design.md` and `../specs/2026-11-19-confution-parity-matrix.md`.
+
+## Execution order and exit criteria
+1. **Installed models and process lifecycle** — explicit GGUF/MLX selection, metadata validation, owned-process cleanup without PID reuse, offline inference, backend/source-consent integration, real synthetic-prompt run. Inventory alone is not completion. See `2026-11-20-installed-models.md`.
+2. **Git completeness** — index blobs, explicit commit baseline, precise immutable scope, safe filter/LFS handling, binary/submodule reports, nested/special-path fixture tests. Never substitute worktree bytes for index contents.
+3. **AI production pipeline** — weighted scheduling, configurable concurrency/rates, Retry-After/jitter, typed failure reporting, structure/token-aware chunks and protected symbols, versioned per-file checkpoints/resume, build/type/behavior checks, explicit batch approval and version switch. Resume must obtain fresh transmission consent.
+4. **Swift symbol tooling** — syntax/index-backed class/method mappings, scope/collision checks, dynamic interfaces protected, mapping import/export/reuse, cross-file and interface-file updates; build and restore fixture hashes.
+5. **Objective-C tooling** — Clang-backed selector and multi-argument rewriting, protocol/delegate/accessor linkage, framework/Pod exclusions, interface-file updates; compile/behavior/restore fixtures.
+6. **Pod rename** — local/remote distinction, static podspec/Podfile/reference/PCH/binding scan, conflict-free mapping, moves/journal, refuse ambiguous Ruby; local fixture build/restore, no remote writes.
+7. **Flutter** — pubspec/Dart scope/config, Dart validation and available Flutter checks, reviewed application and restore; isolated fixture tests before/after.
+8. **Injection** — configurable ratio/complexity/location/filter, syntax-backed insertion, repeat/seed controls, preview and transactional apply; prove fixture behavior preservation, no unsupported detection-evasion claims.
+9. **Steganography** — carrier/capacity scan, versioned compression/authenticated-encryption/shard container, embedding/extraction and resource transactions, companion loader Pod; corrupt/wrong-key/capacity/round-trip/version tests for each supported carrier.
+10. **Project/workbench completeness** — configurable scanning/exclusions, versioned settings import/export, bookmarked project/model paths, resumable job UI, redacted/filterable/exportable logs, shortcuts/accessibility/help.
+11. **Final acceptance** — real providers and local runtimes separately from mocks, Keychain prompts, GUI screenshots/flows, synthetic multi-language projects build/behavior/restore, all modules present, packaging and documented signing/notarization status. Missing credentials/models must be listed as unverified, not success.
+
+## Progress as of this request
+- Foundation, consent/candidates, Swift parse-only/manual single-file apply, working-tree Git and bounded retry are committed. Last prior commit `320e975`.
+- Installed-file inventory and selection UI are being added; runtime integration remains next. All other exit criteria above remain open unless separately evidenced.
+- No automatic downloads, paid requests, pushes/merges, real-project experimental writes or original-program sample writes are authorized by this tracker.

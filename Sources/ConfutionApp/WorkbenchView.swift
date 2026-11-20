@@ -20,7 +20,12 @@ struct WorkbenchView: View {
                 Divider()
                 if selection == .project { projectPanel }
                 else if selection == .recovery { recoveryPanel }
-                else if selection == .models { ProviderSettingsView() }
+                else if selection == .models {
+                    TabView {
+                        ProviderSettingsView().tabItem { Label("服务连接", systemImage: "network") }
+                        InstalledModelsView().tabItem { Label("本机模型文件", systemImage: "externaldrive") }
+                    }
+                }
                 else if selection == .fullRefactor, let snapshot = model.session.snapshot, !model.session.isScanning {
                     RefactorPanelView(snapshot: snapshot, changeStore: model.changes)
                 }
