@@ -1,0 +1,83 @@
+import Foundation
+
+public struct StagedSourceConsent: Sendable, Identifiable {
+    public let id: UUID
+    public let root: URL
+    public let relativePath: String
+    public let objectID: String
+    public let original: Data
+    public let provider: ProviderConfiguration
+}
+
+/// Intentionally not FileReplacement/RefactorCandidate: it must not enter the
+/// working-tree apply pipeline or erase unstaged edits by accident.
+public struct StagedCandidate: Sendable {
+    public let relativePath: String
+    public let objectID: String
+    public let original: Data
+    public let replacement: Data
+    public let provenance: CandidateProvenance
+}
+
+public actor StagedCandidateGate {
+    private var pending: StagedSourceConsent?
+    private var active: UUID?
+    private let read: @Sendable (URL, String) async throws -> GitIndexBlob
+    public init() {
+        let reader = GitIndexReader()
+        read = { try await reader.read(projectRoot: $0, relativePath: $1) }
+    }
+    init(read: @escaping @Sendable (URL, String) async throws -> GitIndexBlob) { self.read = read }
+
+    public func prepare(root: URL, relativePath: String, provider: ProviderConfiguration) async throws -> StagedSourceConsent {
+        pending = nil
+        active = nil
+        let request = UUID()
+        preparation = request
+        try provider.validate()
+        let blob = try await read(root, relativePath)
+        try Task.checkCancellation()
+        guard preparation == request, !blob.data.contains(0), String(data: blob.data, encoding: .utf8) != nil else {
+            throw ProviderError.invalidConfiguration
+        }
+        let approval = StagedSourceConsent(id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider)
+        pending = approval
+        return approval
+    }
+
+    private var preparation = UUID()
+    public func discard(id: UUID) {
+        if pending?.id == id { pending = nil; preparation = UUID() }
+        if active == id { active = nil }
+    }
+
+    public func confirm(id: UUID, backend: any ModelBackend) async throws -> StagedCandidate {
+        try Task.checkCancellation()
+        guard let approval = pending, approval.id == id else { throw ProviderError.invalidConfiguration }
+        pending = nil
+        active = id
+        defer { if active == id { active = nil } }
+        let current = try await read(approval.root, approval.relativePath)
+        try Task.checkCancellation()
+        guard active == id else { throw ProviderError.invalidConfiguration }
+        guard current.objectID == approval.objectID, current.data == approval.original,
+              let input = String(data: approval.original, encoding: .utf8) else { throw ProviderError.invalidConfiguration }
+        var output = ""
+        var finished = false
+        for try await event in backend.generate(.init(modelID: approval.provider.modelID,
+            systemPrompt: "Refactor the supplied source without changing behavior. Return only the complete replacement source. Preserve externally visible and dynamic interfaces. Do not include explanations.", input: input)) {
+            try Task.checkCancellation()
+            if case .text(let text) = event {
+                guard text.utf8.count <= 1_048_576, output.utf8.count <= 1_048_576 - text.utf8.count else { throw CandidateError.outputLimit }
+                output += text
+            }
+            if event == .finished { finished = true; break }
+        }
+        guard finished else { throw ModelTransportError.truncatedStream }
+        let provenance = CandidateProvenance(providerID: approval.provider.id, modelID: approval.provider.modelID, templateVersion: "refactor-v1-index")
+        let extracted = try RefactorCandidate.extract(output: output, relativePath: approval.relativePath,
+            originalSHA256: FileDigest.sha256(approval.original), provenance: provenance)
+        return StagedCandidate(relativePath: approval.relativePath, objectID: approval.objectID, original: approval.original,
+            replacement: extracted.replacement.replacement, provenance: provenance)
+    }
+}

@@ -1,0 +1,116 @@
+import Foundation
+import Testing
+@testable import ConfutionCore
+
+private actor IndexEchoBackend: ModelBackend {
+    var inputs: [String] = []
+    func listModels() async throws -> [ModelDescriptor] { [] }
+    nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            Task {
+                await self.record(request.input)
+                continuation.yield(.text("struct Candidate {}"))
+                continuation.yield(.finished)
+                continuation.finish()
+            }
+        }
+    }
+    func record(_ value: String) { inputs.append(value) }
+}
+
+struct StagedCandidateGateTests {
+    @Test func revocationDuringSuspendedPreflightPreventsTransmission() async throws {
+        let reached = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let reads = SuspendedIndexReads(reached: reached.continuation, resume: resume.stream)
+        let gate = StagedCandidateGate(read: { root, path in try await reads.read(path) })
+        let approval = try await gate.prepare(root: URL(fileURLWithPath: "/synthetic"), relativePath: "A.swift", provider: provider)
+        let backend = IndexEchoBackend()
+        let task = Task { try await gate.confirm(id: approval.id, backend: backend) }
+        defer { task.cancel(); reached.continuation.finish(); resume.continuation.finish() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { for await _ in reached.stream { return }; throw CancellationError() }
+            group.addTask { try await Task.sleep(for: .seconds(5)); throw URLError(.timedOut) }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+        await gate.discard(id: approval.id)
+        resume.continuation.yield(())
+        await #expect(throws: (any Error).self) { _ = try await task.value }
+        #expect(await backend.inputs.isEmpty)
+    }
+    private let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio, baseURL: URL(string: "http://localhost:1234/v1")!, modelID: "fixture")
+
+    private func git(_ args: [String], root: URL) async throws {
+        let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),
+            arguments: args, directory: root, environment: ["PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"])
+        #expect(result.exitCode == 0)
+    }
+
+    @Test func sendsOnlyFrozenIndexBytesAndNeverAppliesCandidate() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        let file = try directory.write("A.swift", "struct Staged {}")
+        try await git(["add", "--", "A.swift"], root: directory.url)
+        try directory.write("A.swift", "struct UnstagedSecret {}")
+        let index = directory.url.appendingPathComponent(".git/index")
+        let before = try Data(contentsOf: index)
+        let gate = StagedCandidateGate()
+        let approval = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        #expect(approval.original == Data("struct Staged {}".utf8))
+        let backend = IndexEchoBackend()
+        let result = try await gate.confirm(id: approval.id, backend: backend)
+        #expect(await backend.inputs == ["struct Staged {}"])
+        #expect(result.original == Data("struct Staged {}".utf8))
+        #expect(result.replacement == Data("struct Candidate {}".utf8))
+        #expect(result.objectID == approval.objectID)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "struct UnstagedSecret {}")
+        #expect(try Data(contentsOf: index) == before)
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: approval.id, backend: backend) }
+    }
+
+    @Test func changedIndexAndDiscardPreventTransmission() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        try directory.write("A.swift", "struct First {}")
+        try await git(["add", "--", "A.swift"], root: directory.url)
+        let gate = StagedCandidateGate()
+        let approval = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        try directory.write("A.swift", "struct Second {}")
+        try await git(["add", "--", "A.swift"], root: directory.url)
+        let backend = IndexEchoBackend()
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: approval.id, backend: backend) }
+        let second = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        await gate.discard(id: second.id)
+        await #expect(throws: (any Error).self) { _ = try await gate.confirm(id: second.id, backend: backend) }
+        #expect(await backend.inputs.isEmpty)
+    }
+
+    @Test func binaryIndexCannotBeApproved() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        try directory.write("A.swift", "binary\0payload")
+        try await git(["add", "--", "A.swift"], root: directory.url)
+        await #expect(throws: (any Error).self) {
+            _ = try await StagedCandidateGate().prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        }
+    }
+}
+
+private actor SuspendedIndexReads {
+    var count = 0
+    let reached: AsyncStream<Void>.Continuation
+    let resume: AsyncStream<Void>
+    init(reached: AsyncStream<Void>.Continuation, resume: AsyncStream<Void>) { self.reached = reached; self.resume = resume }
+    func read(_ path: String) async throws -> GitIndexBlob {
+        count += 1
+        if count > 1 {
+            reached.yield(())
+            for await _ in resume { break }
+        }
+        return GitIndexBlob(relativePath: path, objectID: String(repeating: "a", count: 40), data: Data("struct A {}".utf8))
+    }
+}

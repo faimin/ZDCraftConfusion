@@ -22,6 +22,9 @@ struct GitIndexPreviewView: View {
                 ScrollView([.horizontal, .vertical]) {
                     Text(content).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 }.frame(height: 150)
+                if let path = selectedPath {
+                    StagedRefactorView(root: root, path: path).id(path)
+                }
             }
         }
         .task(id: selectedPath) {
