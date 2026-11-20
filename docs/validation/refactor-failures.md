@@ -1,0 +1,8 @@
+# Typed candidate queue failures
+
+- `RefactorFailureKind` classifies source preflight, provider/transport/protocol/output, aggregate budget and local runtime failures. UI uses fixed safe messages; no error descriptions, response bodies, prompts or credentials are retained.
+- HTTP 401/403 and missing credentials stop the queue after the failing file; invalid configuration also stops. Later items are marked `notAttempted`, not sent. Rate limits/server/network errors remain per-file failures after the backend's existing retry policy; no extra retries or fallback added.
+- Snapshot hash mismatch, unsafe/unreadable paths, invalid UTF-8/NUL and input limit have distinct pre-transmission errors. Output requires terminal completion. Aggregate budget failures stop later sends; oversize individual output does not silently become an aggregate failure.
+- Persistence callback remains outside per-file error recovery and propagates its original error, stopping the queue. Cancellation remains cancellation, not a failure record.
+- Tests observed missing typed interface RED, then green. Authentication test verifies one backend call for two paths; unknown error with secret domain/body is redacted; rate/timeout tests verify per-file queue behavior. Source mismatch and aggregate budget assertions extended.
+- `rtk proxy swift test`: **152 Core + 6 App = 158 passed**. Release package built; isolated synthetic backends only, no real service calls. Full scheduler/rate configuration and Retry-After/jitter remain open.

@@ -22,6 +22,46 @@ private actor SyntheticBackend: ModelBackend {
 }
 
 struct RefactorCoordinatorTests {
+    @Test func failureClassificationCoversLocalProtocolAndConfigurationErrors() {
+        let cases: [(any Error, RefactorFailureKind)] = [
+            (ProviderError.missingCredential, .authentication), (ProviderError.invalidConfiguration, .configuration),
+            (ModelTransportError.httpStatus(503), .server), (ModelTransportError.truncatedStream, .truncatedOutput),
+            (CandidateError.outputLimit, .outputLimit), (CandidateError.ambiguousFencing, .invalidOutput),
+            (SSEError.invalidUTF8, .invalidOutput), (OwnedProcessError.timedOut, .timedOut),
+            (LlamaRuntimeError.incompatible, .runtime), (URLError(.networkConnectionLost), .transport)
+        ]
+        for (error, expected) in cases { #expect(RefactorFailureKind.classify(error) == expected) }
+    }
+    @Test func typedFailuresRedactErrorsAndStopAfterAuthenticationFailure() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        for name in ["A.swift", "B.swift"] { try directory.write(name, "original") }
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        let backend = FailingQueueBackend(error: ModelTransportError.httpStatus(401))
+        let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift", "B.swift"], backend: backend,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        #expect(result.failures.map(\.kind) == [.authentication, .notAttempted])
+        #expect(await backend.calls == 1)
+        let secret = FailingQueueBackend(error: NSError(domain: "SECRET_PROMPT_TOKEN", code: 3, userInfo: [NSLocalizedDescriptionKey: "SECRET_RESPONSE_BODY"]))
+        let unknown = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: secret,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        #expect(unknown.failures.first?.kind == .unknown)
+        #expect(unknown.failures.allSatisfy { !$0.reason.contains("SECRET") })
+    }
+
+    @Test func transientFailureKeepsPerFileQueueAndClassifiesTimeout() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        for name in ["A.swift", "B.swift"] { try directory.write(name, "original") }
+        let snapshot = try await ProjectScanner().scan(root: directory.url, options: .init())
+        for (error, expected) in [(ModelTransportError.httpStatus(429) as any Error, RefactorFailureKind.rateLimited), (URLError(.timedOut), .timedOut)] {
+            let backend = FailingQueueBackend(error: error)
+            let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift", "B.swift"], backend: backend,
+                provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+            #expect(result.failures.map(\.kind) == [expected, expected])
+            #expect(await backend.calls == 2)
+        }
+    }
     @Test func checkpointIsDurableBeforeQueueContinuesAndStorageFailureStopsSending() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }
@@ -55,6 +95,7 @@ struct RefactorCoordinatorTests {
             provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"), maxOutputBytes: 32, maxTotalCandidateBytes: 32)
         #expect(result.candidates.count == 1)
         #expect(result.failures.map(\.relativePath) == ["B.swift", "C.swift"])
+        #expect(result.failures.map(\.kind) == [.aggregateLimit, .aggregateLimit])
         #expect(await backend.calls == 2)
     }
     @Test func truncatedAndOversizedOutputsNeverBecomeCandidates() async throws {
@@ -109,6 +150,24 @@ struct RefactorCoordinatorTests {
             provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
         #expect(result.candidates.isEmpty)
         #expect(result.failures.map(\.relativePath) == ["A.swift"])
+        #expect(result.failures.first?.kind == .sourceChanged)
         #expect(await backend.calls == 0)
     }
+}
+
+private actor FailingQueueBackend: ModelBackend {
+    let error: any Error
+    var calls = 0
+    init(error: any Error) { self.error = error }
+    func listModels() async throws -> [ModelDescriptor] { [] }
+    nonisolated func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                await self.record()
+                continuation.finish(throwing: self.error)
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    private func record() { calls += 1 }
 }

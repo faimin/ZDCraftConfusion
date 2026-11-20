@@ -3,6 +3,7 @@ import Foundation
 public struct RefactorFailure: Sendable {
     public let relativePath: String
     public let reason: String
+    public var kind: RefactorFailureKind = .unknown
 }
 
 public struct RefactorResult: Sendable {
@@ -26,23 +27,33 @@ public actor RefactorCoordinator {
         var failures: [RefactorFailure] = []
         var retainedBytes = 0
         var budgetExhausted = false
+        var stopped = false
         let files = Dictionary(snapshot.files.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
         for path in paths {
             try Task.checkCancellation()
             let candidate: RefactorCandidate
+            if stopped {
+                failures.append(.init(relativePath: path, reason: RefactorFailureKind.notAttempted.message, kind: .notAttempted))
+                continue
+            }
             if budgetExhausted {
-                failures.append(.init(relativePath: path, reason: "候选总大小已达上限；未发送此文件。"))
+                failures.append(.init(relativePath: path, reason: RefactorFailureKind.aggregateLimit.message, kind: .aggregateLimit))
                 continue
             }
             do {
-                guard let file = files[path], file.byteCount <= maxFileBytes else { throw ProviderError.invalidConfiguration }
-                let url = try ChangeValidator.file(root: snapshot.root, relativePath: path)
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
-                let data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
-                guard data.count <= maxFileBytes, FileDigest.sha256(data) == file.sha256,
-                      let input = String(data: data, encoding: .utf8), !input.unicodeScalars.contains(where: { $0.value == 0 }) else {
-                    throw ProviderError.invalidConfiguration
+                guard let file = files[path] else { throw RefactorFailureKind.invalidSource }
+                guard file.byteCount <= maxFileBytes else { throw RefactorFailureKind.inputLimit }
+                let data: Data
+                do {
+                    let url = try ChangeValidator.file(root: snapshot.root, relativePath: path)
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
+                } catch { throw RefactorFailureKind.sourceUnreadable }
+                guard data.count <= maxFileBytes else { throw RefactorFailureKind.inputLimit }
+                guard FileDigest.sha256(data) == file.sha256 else { throw RefactorFailureKind.sourceChanged }
+                guard let input = String(data: data, encoding: .utf8), !data.contains(0) else {
+                    throw RefactorFailureKind.invalidSource
                 }
                 var output = ""
                 var completed = false
@@ -63,13 +74,15 @@ public actor RefactorCoordinator {
                     originalSHA256: file.sha256, provenance: provenance, maxOutputBytes: maxOutputBytes)
                 guard candidate.replacement.replacement.count <= maxTotalCandidateBytes - retainedBytes else {
                     budgetExhausted = true
-                    throw CandidateError.outputLimit
+                    throw RefactorFailureKind.aggregateLimit
                 }
             } catch is CancellationError { throw CancellationError() }
             catch {
                 try Task.checkCancellation()
                 // Deliberately do not retain server errors, prompts or response bodies.
-                failures.append(.init(relativePath: path, reason: "文件校验、模型请求或输出验证失败；未修改文件。"))
+                let kind = RefactorFailureKind.classify(error)
+                stopped = kind == .authentication || kind == .configuration
+                failures.append(.init(relativePath: path, reason: kind.message, kind: kind))
                 continue
             }
             // Persistence failure is fatal: do not silently send later files
