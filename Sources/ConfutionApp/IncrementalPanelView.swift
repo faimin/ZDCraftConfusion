@@ -31,6 +31,9 @@ struct IncrementalPanelView: View {
                         }
                     }.frame(height: 100)
                 }.padding(.horizontal)
+                DisclosureGroup("检查暂存区原始内容（仅预览）") {
+                    GitIndexPreviewView(root: snapshot.root, entries: status.entries).id(refreshID)
+                }.padding(.horizontal)
             }
             if let scoped {
                 RefactorPanelView(snapshot: scoped, changeStore: changeStore).id(refreshID)
