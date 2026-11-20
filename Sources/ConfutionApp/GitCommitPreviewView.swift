@@ -14,6 +14,7 @@ struct GitCommitPreviewView: View {
     @State private var request = UUID()
     @State private var operation: Task<Void, Never>?
     @State private var busy = false
+    @State private var difference: SourceTextDiffResult?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -29,6 +30,10 @@ struct GitCommitPreviewView: View {
                                 Text(entry.change).monospaced()
                                 Button(entry.path) { path = entry.path }
                                     .disabled(!entry.canReadTargetBlob)
+                                if ["000000", "100644", "100755"].contains(entry.originalMode),
+                                   ["000000", "100644", "100755"].contains(entry.targetMode) {
+                                    Button("Diff") { showDifference(entry.path) }.disabled(busy)
+                                }
                                 if !entry.canReadTargetBlob { Text("删除/子模块/符号链接：仅报告").font(.caption) }
                             }
                         }
@@ -41,6 +46,17 @@ struct GitCommitPreviewView: View {
                 if busy { ProgressView().controlSize(.small); Button("取消") { cancel() } }
             }
             Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            if let difference {
+                switch difference {
+                case .text(let text):
+                    Text("全文统一 Diff（差异中段按删除/新增展示，非最小编辑；不应用）").font(.caption)
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }.frame(height: 180)
+                case .binary: Text("二进制或非 UTF-8：仅报告，不生成文本 Diff，不发送。")
+                case .unchanged: Text("文本字节未变化；请检查文件模式变化。")
+                }
+            }
             if let blob {
                 Text("固定提交：\(blob.commitID)").font(.caption).textSelection(.enabled)
                 ScrollView([.horizontal, .vertical]) {
@@ -52,11 +68,11 @@ struct GitCommitPreviewView: View {
         }
         .onChange(of: revision) { _, _ in invalidate() }
         .onChange(of: baseRevision) { _, _ in invalidate() }
-        .onChange(of: path) { _, _ in cancel(); blob = nil }
+        .onChange(of: path) { _, _ in cancel(); blob = nil; difference = nil }
         .onDisappear { cancel() }
     }
 
-    private func invalidate() { cancel(); blob = nil; changes = []; baselineID = nil; pinnedTarget = nil }
+    private func invalidate() { cancel(); blob = nil; difference = nil; changes = []; baselineID = nil; pinnedTarget = nil }
     private func cancel() { request = UUID(); operation?.cancel(); operation = nil; busy = false }
     private func load() {
         cancel()
@@ -67,6 +83,7 @@ struct GitCommitPreviewView: View {
         let fixedTarget = pinnedTarget
         busy = true
         blob = nil
+        difference = nil
         operation = Task {
             let access = root.startAccessingSecurityScopedResource()
             defer {
@@ -127,4 +144,30 @@ struct GitCommitPreviewView: View {
     }
 
     @State private var pinnedTarget: String?
+
+    private func showDifference(_ selectedPath: String) {
+        guard let base = baselineID, let target = pinnedTarget else { return }
+        cancel()
+        let token = UUID()
+        request = token
+        busy = true
+        blob = nil
+        difference = nil
+        operation = Task {
+            let access = root.startAccessingSecurityScopedResource()
+            defer {
+                if access { root.stopAccessingSecurityScopedResource() }
+                if request == token { busy = false; operation = nil }
+            }
+            do {
+                let value = try await GitCommitReader().difference(root: root, baseCommitID: base, targetCommitID: target, relativePath: selectedPath)
+                try Task.checkCancellation()
+                guard request == token else { return }
+                difference = value
+                message = "\(selectedPath) · 固定基准 \(base) → \(target)；两侧各最多 1 MiB。"
+            } catch {
+                if request == token, !Task.isCancelled { message = "Diff 无法读取或超限；未执行外部驱动、未写入项目。" }
+            }
+        }
+    }
 }

@@ -60,6 +60,28 @@ public actor GitCommitReader {
         return try GitBaselineDiff.parse(output)
     }
 
+    public func difference(root: URL, baseCommitID: String, targetCommitID: String, relativePath: String) async throws -> SourceTextDiffResult {
+        let entries = try await changes(root: root, baseCommitID: baseCommitID, targetCommitID: targetCommitID)
+        guard let entry = entries.first(where: { $0.path == relativePath }) else { throw GitStatusError.malformed }
+        let supported = ["000000", "100644", "100755"]
+        guard supported.contains(entry.originalMode), supported.contains(entry.targetMode) else { throw GitStatusError.malformed }
+        let original: Data
+        if entry.originalMode == "000000" { original = Data() }
+        else {
+            let blob = try await read(root: root, commitID: baseCommitID, relativePath: relativePath)
+            guard blob.objectID == entry.originalObjectID else { throw GitStatusError.malformed }
+            original = blob.data
+        }
+        let target: Data
+        if entry.targetMode == "000000" { target = Data() }
+        else {
+            let blob = try await read(root: root, commitID: targetCommitID, relativePath: relativePath)
+            guard blob.objectID == entry.targetObjectID else { throw GitStatusError.malformed }
+            target = blob.data
+        }
+        return try SourceTextDiff.render(original: original, target: target)
+    }
+
     private func run(_ arguments: [String], root: URL, limit: Int) async throws -> Data {
         do {
             let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),
