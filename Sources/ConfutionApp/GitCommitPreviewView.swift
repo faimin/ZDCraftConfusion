@@ -14,6 +14,7 @@ struct GitCommitPreviewView: View {
     @State private var request = UUID()
     @State private var operation: Task<Void, Never>?
     @State private var busy = false
+    @State private var report: GitBaselineReport?
     @State private var difference: SourceTextDiffResult?
 
     var body: some View {
@@ -21,6 +22,20 @@ struct GitCommitPreviewView: View {
             TextField("提交、分支或标签", text: $revision).disabled(busy)
             TextField("比较基准提交", text: $baseRevision).disabled(busy)
             Button("列出基准 → 目标提交差异") { compare() }.disabled(busy)
+            if baselineID != nil {
+                Button("检查变更文件类型（最多 200 项）") { inspect() }.disabled(busy)
+                Text("每侧最多 1 MiB、总读取预算 32 MiB；超限或缺失对象明确报告，不下载、不发送。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let report {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(report.items) { item in
+                            Text("\(classificationLabel(item.classification)) · \(item.entry.path)").font(.caption).textSelection(.enabled)
+                        }
+                    }
+                }.frame(maxHeight: 120)
+            }
             if let baselineID {
                 Text("固定基准：\(baselineID)").font(.caption).textSelection(.enabled)
                 ScrollView {
@@ -72,7 +87,7 @@ struct GitCommitPreviewView: View {
         .onDisappear { cancel() }
     }
 
-    private func invalidate() { cancel(); blob = nil; difference = nil; changes = []; baselineID = nil; pinnedTarget = nil }
+    private func invalidate() { cancel(); blob = nil; difference = nil; changes = []; baselineID = nil; pinnedTarget = nil; report = nil }
     private func cancel() { request = UUID(); operation?.cancel(); operation = nil; busy = false }
     private func load() {
         cancel()
@@ -144,6 +159,41 @@ struct GitCommitPreviewView: View {
     }
 
     @State private var pinnedTarget: String?
+
+    private func classificationLabel(_ value: GitBlobClassification) -> String {
+        switch value {
+        case .text: "UTF-8 文本"
+        case .binary: "二进制/非 UTF-8"
+        case .oversized: "超限（未完整读取）"
+        case .unsupported: "符号链接/子模块（不读取）"
+        case .unavailable: "对象不可用（未 fetch）"
+        }
+    }
+
+    private func inspect() {
+        guard let base = baselineID, let target = pinnedTarget else { return }
+        cancel()
+        let token = UUID()
+        request = token
+        busy = true
+        report = nil
+        operation = Task {
+            let access = root.startAccessingSecurityScopedResource()
+            defer {
+                if access { root.stopAccessingSecurityScopedResource() }
+                if request == token { busy = false; operation = nil }
+            }
+            do {
+                let value = try await GitCommitReader().report(root: root, baseCommitID: base, targetCommitID: target)
+                try Task.checkCancellation()
+                guard request == token else { return }
+                report = value
+                message = "已检查 \(value.items.count) 项的两侧对象；分类不代表语法或构建验证。"
+            } catch {
+                if request == token, !Task.isCancelled { message = "批量检查失败或超过文件数/总读取预算；未发布部分报告。请缩小项目范围。" }
+            }
+        }
+    }
 
     private func showDifference(_ selectedPath: String) {
         guard let base = baselineID, let target = pinnedTarget else { return }

@@ -82,6 +82,43 @@ public actor GitCommitReader {
         return try SourceTextDiff.render(original: original, target: target)
     }
 
+    /// Sequential, bounded inspection; retains metadata only, never source bytes.
+    /// Binary means NUL-containing or non-UTF8, not a MIME-type assertion.
+    public func report(root: URL, baseCommitID: String, targetCommitID: String,
+                       maxBlobBytes: Int = 1_048_576, maxEntries: Int = 200,
+                       maxTotalReadBytes: Int = 33_554_432) async throws -> GitBaselineReport {
+        try Task.checkCancellation()
+        guard maxBlobBytes > 0, maxBlobBytes <= 1_048_576, maxEntries > 0, maxEntries <= 20_000,
+              maxTotalReadBytes > 0, maxTotalReadBytes <= 33_554_432 else { throw GitStatusError.limitExceeded }
+        let entries = try await changes(root: root, baseCommitID: baseCommitID, targetCommitID: targetCommitID)
+        guard entries.count <= maxEntries else { throw GitStatusError.limitExceeded }
+        var items: [GitBaselineReportItem] = []
+        var remaining = maxTotalReadBytes
+        for entry in entries {
+            try Task.checkCancellation()
+            var classification: GitBlobClassification = .text
+            for (mode, commit, objectID) in [(entry.originalMode, baseCommitID, entry.originalObjectID),
+                                            (entry.targetMode, targetCommitID, entry.targetObjectID)] {
+                if mode == "000000" { continue }
+                guard ["100644", "100755"].contains(mode) else { classification = .unsupported; break }
+                // Reserve a worst-case read budget before each process query.
+                guard remaining >= maxBlobBytes else { throw GitStatusError.limitExceeded }
+                remaining -= maxBlobBytes
+                do {
+                    let blob = try await read(root: root, commitID: commit, relativePath: entry.path, maxBytes: maxBlobBytes)
+                    remaining += maxBlobBytes - blob.data.count
+                    guard blob.objectID == objectID else { throw GitStatusError.malformed }
+                    if blob.data.contains(0) || String(data: blob.data, encoding: .utf8) == nil { classification = .binary }
+                } catch is CancellationError { throw CancellationError() }
+                catch GitStatusError.limitExceeded { classification = .oversized; break }
+                catch { classification = .unavailable; break }
+            }
+            items.append(.init(entry: entry, classification: classification))
+        }
+        try Task.checkCancellation()
+        return GitBaselineReport(baseCommitID: baseCommitID, targetCommitID: targetCommitID, items: items)
+    }
+
     private func run(_ arguments: [String], root: URL, limit: Int) async throws -> Data {
         do {
             let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),

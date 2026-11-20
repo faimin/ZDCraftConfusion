@@ -4,6 +4,14 @@ import Testing
 @testable import ConfutionCore
 
 struct OwnedProcessRunnerTests {
+    @Test func readinessProbeTreatsEmptyPIDFileAsNotReady() throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("child.pid", "")
+        #expect(throws: (any Error).self) { _ = try childPID(directory.url) }
+        try directory.write("child.pid", "123\n")
+        #expect(try childPID(directory.url) == 123)
+    }
     @Test func preservesArgumentsDirectoryAndExitCode() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }
@@ -73,6 +81,11 @@ struct OwnedProcessRunnerTests {
 
     private func childPID(_ directory: URL) throws -> pid_t {
         let text = try String(contentsOf: directory.appendingPathComponent("child.pid"), encoding: .utf8)
-        return try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        // Shell redirection creates the file before echo writes its bytes.
+        // Readiness polling must throw without recording a Swift Testing issue.
+        guard let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return pid
     }
 }
