@@ -16,6 +16,8 @@ import ConfutionCore
     var preview: ChangePreview?
     var syntaxResults: [String: SyntaxValidationResult] = [:]
     var typecheckResults: [String: SwiftTypecheckResult] = [:]
+    var dartAnalysisResults: [String: DartAnalysisResult] = [:]
+    private var dartAnalysisOperation: Task<DartAnalysisResult, Error>?
     var isValidatingSyntax = false
     var applicationApproval: CandidateApplicationApproval?
     var isApplying = false
@@ -162,7 +164,7 @@ import ConfutionCore
         consent = nil
         busy = true
         candidates = []; failures = []; preview = nil
-        syntaxResults = [:]; typecheckResults = [:]
+        syntaxResults = [:]; typecheckResults = [:]; dartAnalysisResults = [:]
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -233,6 +235,7 @@ import ConfutionCore
         operation?.cancel(); operation = nil
         syntaxOperation?.cancel(); syntaxOperation = nil
         typecheckOperation?.cancel(); typecheckOperation = nil
+        dartAnalysisOperation?.cancel(); dartAnalysisOperation = nil; dartAnalysisResults = [:]
         typecheckResults = [:]
         syntaxResults = [:]; isValidatingSyntax = false
         busy = false; consent = nil; preview = nil
@@ -246,7 +249,7 @@ import ConfutionCore
         guard !busy, !isApplying, !isValidatingSyntax, localConsent?.id == approval.id else { return }
         localConsent = nil
         busy = true
-        candidates = []; failures = []; preview = nil; syntaxResults = [:]; typecheckResults = [:]
+        candidates = []; failures = []; preview = nil; syntaxResults = [:]; typecheckResults = [:]; dartAnalysisResults = [:]
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -320,6 +323,22 @@ import ConfutionCore
         }
     }
 
+    func analyzeDart(_ candidate: RefactorCandidate) async {
+        guard !busy, !isApplying, !isValidatingSyntax, dartExecutablePath.hasPrefix("/"),
+              candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
+        let current = token
+        let executable = URL(fileURLWithPath: dartExecutablePath)
+        isValidatingSyntax = true
+        let task = Task { try await DartAnalysisValidator(executable: executable).validate(candidate) }
+        dartAnalysisOperation = task
+        defer { if token == current { isValidatingSyntax = false; dartAnalysisOperation = nil } }
+        do {
+            let result = try await task.value
+            guard token == current else { return }
+            dartAnalysisResults[candidate.replacement.relativePath] = result
+        } catch { if token == current { status = "Dart 单文件分析取消或失败；未修改项目。" } }
+    }
+
     func prepareApplication(root: URL) async {
         guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
               ["swift", "dart"].contains(URL(fileURLWithPath: preview.relativePath).pathExtension),
@@ -356,6 +375,7 @@ import ConfutionCore
             candidates.removeAll { $0.replacement.relativePath == approval.preview.relativePath }
             syntaxResults[approval.preview.relativePath] = nil
             typecheckResults[approval.preview.relativePath] = nil
+            dartAnalysisResults[approval.preview.relativePath] = nil
             preview = nil
             status = "已应用单文件，事务 \(transaction)。构建/行为未验证；可在任务与恢复中恢复。"
         } catch { status = "应用失败或发生冲突。请检查任务与恢复中的事务；不会强制覆盖外部修改。" }

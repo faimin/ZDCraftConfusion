@@ -4,6 +4,27 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func dartAnalysisIsSeparateAndResetClearsResult() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let runtime = directory.appendingPathComponent("dart")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: runtime)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime.path)
+        let model = RefactorPanelModel()
+        model.dartExecutablePath = runtime.path
+        let candidate = try RefactorCandidate.extract(output: "void main() {}", relativePath: "main.dart", originalSHA256: "fixture",
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        await model.analyzeDart(candidate)
+        #expect(model.dartAnalysisResults.isEmpty)
+        model.candidates = [candidate]
+        await model.analyzeDart(candidate)
+        #expect(model.dartAnalysisResults["main.dart"]?.status == .passed)
+        #expect(model.syntaxResults.isEmpty)
+        #expect(model.applicationApproval == nil)
+        model.reset()
+        #expect(model.dartAnalysisResults.isEmpty)
+    }
     @Test func dartApplicationUsesLanguageBoundPassAndRechecksProjectContext() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

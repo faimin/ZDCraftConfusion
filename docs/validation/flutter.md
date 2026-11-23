@@ -22,3 +22,11 @@
 
 ## Remaining
 General YAML parser/profile expansion, analyzer/Flutter checks in explicitly authorized isolated project copies, project build/behavior fixtures, cross-file symbol handling, robust per-file manifest binding and GUI acceptance. Manual parse-gated Dart application is not semantic validation. This is not completed Flutter parity or full-app completion.
+
+## Isolated standalone analysis update
+- Separate explicit Dart analysis action invokes selected trusted runtime with `analyze --fatal-infos -- <private-copy>`, own minimal pubspec and analyzer options, no project search paths/config/plugins. Lexically rejects import/export/part/augment/Unicode escape substrings, including comments/strings, to avoid external dependencies. This conservative profile is not Flutter project analysis.
+- Result binds candidate SHA-256 and is separate from syntax/apply approval. Same 1 MiB/64 KiB/30s runner limits, cancellation and private temporary directory cleanup. Runtime trust and lack of OS network sandbox remain explicit.
+- Shell fixture verifies command/private options, matching hash, refusal before tool invocation for dependency forms, and temp-source cleanup.
+- Real cached Dart binary: synthetic valid file reports no issues; syntax-valid String-to-int assignment reports invalid_assignment, exit 3. No package downloads, real-source upload or project scripts. Checks do not imply full app behavior validation.
+- Review found source suppression comments could mask diagnostics: lexical `ignore`/`@dart` markers now also unsupported (regression RED→GREEN). SDK analyzer launches its own child server; current owned runner only terminates/joins direct CLI. Timeout/cancellation does not join descendants or enforce hard memory bounds. UI discloses this limitation; full analyzer process-tree ownership remains open.
+- `scripts/verify-dart-fixture.py --dart <trusted direct SDK dart>` verifies fixed synthetic original/candidate format-no-write, successful analysis, identical output 42, known type-error refusal, and exact restored SHA-256. Actual invocation against installed direct SDK passed. It never executes generated/user source. This is not a Flutter build or proof for arbitrary transformations.

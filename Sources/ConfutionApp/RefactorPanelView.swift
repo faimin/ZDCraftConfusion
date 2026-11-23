@@ -88,6 +88,13 @@ struct RefactorPanelView: View {
                              }
                              Button("检查单文件类型") { Task { await model.validateTypes(candidate) } }
                                  .disabled(model.busy || model.isValidatingSyntax)
+                             if candidate.replacement.relativePath.hasSuffix(".dart") {
+                                 Button("分析单文件 Dart") { Task { await model.analyzeDart(candidate) } }
+                                     .disabled(model.busy || model.isValidatingSyntax)
+                                 if let result = model.dartAnalysisResults[candidate.replacement.relativePath] {
+                                     Text("独立分析：\(result.status.rawValue)").font(.caption)
+                                 }
+                             }
                         }
                     }
                     ForEach(model.failures, id: \.relativePath) { failure in
@@ -103,6 +110,10 @@ struct RefactorPanelView: View {
                  if model.isValidatingSyntax { ProgressView("检查候选…"); Button("取消检查") { model.reset() } }
             }
              Text(model.status).font(.callout).textSelection(.enabled)
+             if snapshot.files.contains(where: { $0.relativePath.hasSuffix(".dart") }) {
+                 Text("独立 Dart 分析仅支持自包含源码，含依赖指令、ignore 或 @dart 标记保守拒绝（包括注释和字符串）。使用私有配置，不加载项目 analyzer 插件；不是 Flutter 工程验证。取消/超时只回收直接 CLI；SDK 分析子进程可能短暂继续，没有硬内存预算。")
+                     .font(.caption).foregroundStyle(.secondary)
+             }
              Text("单文件类型检查仅支持自包含的 Swift 标准库代码；含 import、宏、属性标记等保守拒绝（包括注释/字符串中的匹配）。只编译检查私有临时副本，不执行程序；不是工程类型/构建/行为验证，也不替代应用所需的语法检查。")
                  .font(.caption).foregroundStyle(.secondary)
             if let preview = model.preview {
