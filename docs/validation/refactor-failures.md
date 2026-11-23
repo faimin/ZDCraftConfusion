@@ -1,5 +1,13 @@
 # Typed candidate queue failures
 
+## Shared provider admission
+- Optional non-secret scheduling settings preserve decoding of old provider records: default concurrency 1 and zero minimum spacing. Validate concurrency 1–8 and finite spacing 0–60 seconds. Settings UI persists both, and requires saved values before connection.
+- A bounded process-local actor isolates FIFO queues by provider UUID, with 256 queued requests per provider and 1,000 provider identities. Idempotent unique permits prevent duplicate release freeing another request. Cancellable 10ms waits hold no transport request, prompt or credential in the registry.
+- Worktree retry wraps scheduled transport, so each retry reacquires admission. Staged/history generation and explicit connection/model listing share that admission but retain their previous no-auto-retry behavior. A file queue remains sequential; this permits overlap across independently started operations, not parallel file processing.
+- Typed 429/502/503/504 publishes shared cooldown before permit release: valid Retry-After capped to 60 seconds, otherwise 1 second for plain status. Current-request overlong Retry-After remains terminal; other operations resume after the bounded 60-second cooldown, not the entire longer server minimum. No cross-process quota or automatic provider failover is claimed.
+- Six new tests cover policy bounds/legacy records/round-trip, spacing/cooldown, concurrency and active policy mismatch, provider isolation, cancellation, duplicate release, transport admission and HTTP cooldown. Full tests: **164 Core + 6 App = 170 passed**; release app packaged. No real API, Keychain prompt or GUI interaction was validated.
+- Ruling: conflicting policy while active/queued fails closed rather than replacing a live queue's limits; changing saved settings invalidates pending exact-configuration worktree approval as before. Users should finish/cancel active work before editing scheduling.
+
 ## Additive retry jitter
 - Production retry wait now adds a uniform 0–50% of the base backoff (first 0–0.5s, second 0–1s) to max(base, valid server delay), capped at 60s. A server delay above 60s is still terminal, not shortened. No jitter is consulted for partial output, permanent errors, or exhausted attempts.
 - Internal deterministic random/sleep dependencies support repeatable boundary testing; invalid injected random samples stop before another request. Production randomness uses Swift's standard random source. This is per-request spread, not provider-wide rate limiting/cooldown.

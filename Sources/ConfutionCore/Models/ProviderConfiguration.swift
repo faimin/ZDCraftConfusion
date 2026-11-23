@@ -15,16 +15,21 @@ public struct ProviderConfiguration: Codable, Sendable, Identifiable, Equatable 
     public var kind: ProviderKind
     public var baseURL: URL
     public var modelID: String
+    public var scheduling: ProviderSchedulingPolicy?
+    public var schedulingPolicy: ProviderSchedulingPolicy { scheduling ?? .init() }
 
-    public init(id: UUID = UUID(), name: String, kind: ProviderKind, baseURL: URL, modelID: String) {
+    public init(id: UUID = UUID(), name: String, kind: ProviderKind, baseURL: URL, modelID: String,
+                scheduling: ProviderSchedulingPolicy? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
         self.baseURL = baseURL
         self.modelID = modelID
+        self.scheduling = scheduling
     }
 
     public func validate() throws {
+        try schedulingPolicy.validate()
         guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil,

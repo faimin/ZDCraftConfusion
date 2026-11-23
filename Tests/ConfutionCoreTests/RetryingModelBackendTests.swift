@@ -35,6 +35,39 @@ private actor RetryWaits {
 }
 
 struct RetryingModelBackendTests {
+    @Test func scheduledGenerationDoesNotReachTransportWhileQueuedAndCancellationReleasesQueue() async throws {
+        let scheduler = ProviderRequestScheduler()
+        let id = UUID()
+        let held = try await scheduler.acquire(providerID: id, policy: .init())
+        let fixture = RetryFixture(failures: 0)
+        let backend = ScheduledModelBackend(backend: fixture, providerID: id, policy: .init(), scheduler: scheduler)
+        let task = Task { for try await _ in backend.generate(request) {} }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await fixture.calls.isEmpty)
+        task.cancel()
+        // AsyncThrowingStream cancellation may end iteration normally; it must
+        // still cancel admission and never reach the transport.
+        _ = try? await task.value
+        #expect(await fixture.calls.isEmpty)
+        await scheduler.release(held)
+        for try await _ in backend.generate(request) {}
+        #expect(await fixture.calls.count == 1)
+        // Completion released the permit, allowing another generation.
+        for try await _ in backend.generate(request) {}
+        #expect(await fixture.calls.count == 2)
+    }
+
+    @Test func scheduledFailureSetsSharedCooldownBeforeReleasingPermit() async throws {
+        let scheduler = ProviderRequestScheduler()
+        let id = UUID()
+        let fixture = RetryFixture(failures: 1, error: ModelTransportError.retryableStatus(429, retryAfter: 0.05))
+        let backend = ScheduledModelBackend(backend: fixture, providerID: id, policy: .init(), scheduler: scheduler)
+        let clock = ContinuousClock(), start = ContinuousClock.now
+        await #expect(throws: ModelTransportError.self) { for try await _ in backend.generate(request) {} }
+        for try await _ in backend.generate(request) {}
+        #expect(start.duration(to: clock.now) >= .milliseconds(50))
+    }
+
     @Test func jitterAddsBoundedSpreadWithoutShorteningServerWait() async throws {
         for (sample, expected) in [(0.0, [1.0, 2.0]), (0.5, [1.25, 2.5]), (1.0, [1.5, 3.0])] {
             let waits = RetryWaits()

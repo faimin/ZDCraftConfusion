@@ -8,6 +8,8 @@ import ConfutionCore
     var kind: ProviderKind = .openAI
     var endpoint = "https://api.openai.com/v1"
     var modelID = ""
+    var maxConcurrent = 1
+    var minimumInterval = 0.0
     var secret = ""
     var status = "仅显式连接；不会读取或发送项目源码。"
     var discovered: [ModelDescriptor] = []
@@ -35,6 +37,8 @@ import ConfutionCore
         kind = provider?.kind ?? .openAI
         endpoint = provider?.baseURL.absoluteString ?? "https://api.openai.com/v1"
         modelID = provider?.modelID ?? ""
+        maxConcurrent = provider?.schedulingPolicy.maxConcurrent ?? 1
+        minimumInterval = provider?.schedulingPolicy.minimumInterval ?? 0
         secret = ""
         discovered = []
         status = "密钥不回填；空白保留已有密钥，改变端点或协议将使用新的凭据身份。"
@@ -48,7 +52,8 @@ import ConfutionCore
         generation = token
         defer { if generation == token { busy = false; saving = false } }
         guard let url = URL(string: endpoint) else { status = "端点无效。"; return }
-        let provider = ProviderConfiguration(id: selectedID ?? UUID(), name: name, kind: kind, baseURL: url, modelID: modelID)
+        let provider = ProviderConfiguration(id: selectedID ?? UUID(), name: name, kind: kind, baseURL: url, modelID: modelID,
+            scheduling: .init(maxConcurrent: maxConcurrent, minimumInterval: minimumInterval))
         do {
             let saved = try await manager.save(provider, replacementCredential: secret.isEmpty ? nil : secret)
             guard generation == token else { return }
@@ -62,7 +67,7 @@ import ConfutionCore
     func connect(generate: Bool) {
         guard !busy, let provider = providers.first(where: { $0.id == selectedID }),
               provider.name == name, provider.kind == kind, provider.baseURL.absoluteString == endpoint,
-              provider.modelID == modelID, secret.isEmpty else {
+               provider.modelID == modelID, provider.schedulingPolicy == .init(maxConcurrent: maxConcurrent, minimumInterval: minimumInterval), secret.isEmpty else {
             status = "请先保存当前配置，再连接。"; return
         }
         busy = true
@@ -74,7 +79,8 @@ import ConfutionCore
             do {
                 let secret = try await credentials.read(providerID: provider.id)
                 try Task.checkCancellation()
-                let backend = HTTPModelBackend(provider: provider, credential: secret)
+                let backend = ScheduledModelBackend(backend: HTTPModelBackend(provider: provider, credential: secret),
+                    providerID: provider.id, policy: provider.schedulingPolicy)
                 if generate {
                     var count = 0
                     var finished = false
@@ -127,6 +133,10 @@ struct ProviderSettingsView: View {
                     }
                     TextField("API 基础 URL（含版本路径）", text: $model.endpoint)
                     TextField("模型 ID", text: $model.modelID)
+                    Stepper("共享并发上限：\(model.maxConcurrent)", value: $model.maxConcurrent, in: 1...8)
+                    Stepper("请求最小间隔：\(model.minimumInterval, specifier: "%.1f") 秒", value: $model.minimumInterval, in: 0...60, step: 0.5)
+                    Text("同一配置的连接验证、工作树及暂存/历史生成共享进程内队列；重试重新排队。单次文件队列仍顺序执行，不自动切换服务。服务要求超过 60 秒时当前请求停止，其它请求仅冷却 60 秒。运行中请勿修改调度设置。")
+                        .font(.caption).foregroundStyle(.secondary)
                     SecureField("新密钥（留空保留）", text: $model.secret)
                     Text("远端仅 HTTPS；本机允许 loopback HTTP。密钥存入 Keychain。修改端点/协议需重新输入密钥，旧密钥不会转发。")
                         .font(.caption).foregroundStyle(.secondary)

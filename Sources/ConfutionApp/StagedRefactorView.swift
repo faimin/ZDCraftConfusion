@@ -117,7 +117,9 @@ struct StagedRefactorView: View {
                 guard saved.contains(consent.provider) else { throw ProviderError.invalidConfiguration }
                 let secret = try await KeychainCredentialStore().read(providerID: consent.provider.id)
                 try Task.checkCancellation()
-                let value = try await gate.confirm(id: consent.id, backend: HTTPModelBackend(provider: consent.provider, credential: secret))
+                let value = try await gate.confirm(id: consent.id, backend: ScheduledModelBackend(
+                    backend: HTTPModelBackend(provider: consent.provider, credential: secret),
+                    providerID: consent.provider.id, policy: consent.provider.schedulingPolicy))
                 try Task.checkCancellation()
                 guard requestID == request else { return }
                 candidate = value

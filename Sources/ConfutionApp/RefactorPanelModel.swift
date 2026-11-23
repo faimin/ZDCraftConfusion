@@ -173,7 +173,9 @@ import ConfutionCore
                 guard saved.contains(approval.provider) else { throw ProviderError.invalidConfiguration }
                 let credential = try await KeychainCredentialStore().read(providerID: approval.provider.id)
                 try Task.checkCancellation()
-                let backend = RetryingModelBackend(backend: HTTPModelBackend(provider: approval.provider, credential: credential))
+                let backend = RetryingModelBackend(backend: ScheduledModelBackend(
+                    backend: HTTPModelBackend(provider: approval.provider, credential: credential),
+                    providerID: approval.provider.id, policy: approval.provider.schedulingPolicy))
                 let result = try await gate.confirm(id: approval.id, backend: backend)
                 try Task.checkCancellation()
                 guard token == current else { return }
