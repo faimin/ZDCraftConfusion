@@ -16,8 +16,16 @@ public enum SyntaxValidationStatus: String, Sendable {
 }
 
 public struct SyntaxValidationResult: Sendable {
+    public enum Language: Sendable { case swift, dart }
     public let replacementSHA256: String
     public let status: SyntaxValidationStatus
+    public let language: Language
+
+    public init(replacementSHA256: String, status: SyntaxValidationStatus, language: Language = .swift) {
+        self.replacementSHA256 = replacementSHA256
+        self.status = status
+        self.language = language
+    }
 }
 
 /// Parse only. Does not type-check, build, load project plugins or execute source.

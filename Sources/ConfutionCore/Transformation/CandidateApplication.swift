@@ -28,6 +28,8 @@ public actor CandidateApplication {
         defer { inFlight = false }
         try Task.checkCancellation()
         guard let validation, validation.status == .passed,
+              (candidate.replacement.relativePath.hasSuffix(".swift") && validation.language == .swift)
+                || (candidate.replacement.relativePath.hasSuffix(".dart") && validation.language == .dart),
               validation.replacementSHA256 == FileDigest.sha256(candidate.replacement.replacement) else {
             throw ProviderError.invalidConfiguration
         }
@@ -54,7 +56,7 @@ public actor CandidateApplication {
         defer { inFlight = false }
         let identity = try rootIdentity(prepared.approval.root)
         guard identity.0 == prepared.device, identity.1 == prepared.inode else { throw ChangeError.invalidPath(prepared.approval.root.path) }
-        return try await store.apply(prepared.changes)
+        return try await store.apply(prepared.changes, expectedRoot: (prepared.device, prepared.inode), maxFileBytes: 1_048_576)
     }
 
     private func rootIdentity(_ root: URL) throws -> (UInt64, UInt64) {

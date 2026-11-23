@@ -3,6 +3,27 @@ import Testing
 @testable import ConfutionCore
 
 struct CandidateApplicationTests {
+    @Test func dartApplicationRequiresDartBoundValidationAndRestores() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let original = Data("void main() { print(1); }\n".utf8)
+        let file = project.url.appendingPathComponent("main.dart")
+        try original.write(to: file)
+        let item = try RefactorCandidate.extract(output: "void main() { print(2); }\n", relativePath: "main.dart", originalSHA256: FileDigest.sha256(original),
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        let store = ChangeStore(storageDirectory: storage.url)
+        let gate = CandidateApplication(store: store)
+        let hash = FileDigest.sha256(item.replacement.replacement)
+        await #expect(throws: ProviderError.self) {
+            try await gate.prepare(root: project.url, candidate: item, validation: .init(replacementSHA256: hash, status: .passed))
+        }
+        let approval = try await gate.prepare(root: project.url, candidate: item,
+            validation: .init(replacementSHA256: hash, status: .passed, language: .dart))
+        let transaction = try await gate.confirm(id: approval.id)
+        #expect(try Data(contentsOf: file) == item.replacement.replacement)
+        try await store.restore(transactionID: transaction)
+        #expect(try Data(contentsOf: file) == original)
+    }
     @Test func replacedRootCannotRedirectApprovedWrite() async throws {
         let directory = try TestDirectory(), other = try TestDirectory(), storage = try TestDirectory()
         defer { directory.remove(); other.remove(); storage.remove() }

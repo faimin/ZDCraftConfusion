@@ -15,5 +15,10 @@
 - Final `rtk proxy swift test`: **192 Core + 13 App = 205 passed**.
 - `rtk proxy bash scripts/build-app.sh`: successful ad-hoc release package. GUI runtime selection/Flutter scope/consent flow not manually verified.
 
+## Manual candidate application update
+- Syntax results now bind language as well as SHA-256; a default Swift pass cannot authorize Dart replacement. Both languages require matching parse result and explicit risk acknowledgment. Dart parsing remains formatter-only, not analyzer/build proof.
+- Flutter manifest preflight runs again at application preparation and confirmation. Single-file application uses bounded current-file reads plus root identity checks through the commit path. Existing backup/journal restore applies to Dart unchanged.
+- New Core apply/restore/language mismatch test and App changed-context refusal then apply/restore fixture: full **193 Core + 14 App = 207 passed**, release package succeeded. No real project writes.
+
 ## Remaining
-General YAML parser/profile expansion, analyzer/Flutter checks in explicitly authorized isolated project copies, validated Dart application/restore, project build/behavior fixtures, cross-file symbol handling, robust per-file manifest binding and GUI acceptance. This is not completed Flutter parity or full-app completion.
+General YAML parser/profile expansion, analyzer/Flutter checks in explicitly authorized isolated project copies, project build/behavior fixtures, cross-file symbol handling, robust per-file manifest binding and GUI acceptance. Manual parse-gated Dart application is not semantic validation. This is not completed Flutter parity or full-app completion.

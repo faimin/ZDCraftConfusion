@@ -11,7 +11,7 @@ public actor DartSyntaxValidator {
         let data = candidate.replacement.replacement
         guard data.count <= 1_048_576 else { throw CandidateError.outputLimit }
         let hash = FileDigest.sha256(data)
-        func result(_ status: SyntaxValidationStatus) -> SyntaxValidationResult { .init(replacementSHA256: hash, status: status) }
+        func result(_ status: SyntaxValidationStatus) -> SyntaxValidationResult { .init(replacementSHA256: hash, status: status, language: .dart) }
         guard candidate.replacement.relativePath.hasSuffix(".dart") else { return result(.unsupported) }
         guard executable.isFileURL, executable.path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: executable.path) else { return result(.unavailable) }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ConfutionDart-\(UUID())")

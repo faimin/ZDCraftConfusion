@@ -108,7 +108,7 @@ struct RefactorPanelView: View {
             if let preview = model.preview {
                 Text("\(preview.relativePath) · 构建/行为未验证").font(.headline)
                 Button("审阅单文件应用…") { Task { await model.prepareApplication(root: snapshot.root) } }
-                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || !preview.relativePath.lowercased().hasSuffix(".swift") || model.syntaxResults[preview.relativePath]?.status != .passed)
+                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || !["swift", "dart"].contains(URL(fileURLWithPath: preview.relativePath).pathExtension) || model.syntaxResults[preview.relativePath]?.status != .passed)
                 HSplitView {
                     sourcePane("原文", data: preview.original)
                     sourcePane("AI 候选", data: preview.replacement)

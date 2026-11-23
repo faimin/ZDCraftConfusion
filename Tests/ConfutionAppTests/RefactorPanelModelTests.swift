@@ -4,6 +4,38 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func dartApplicationUsesLanguageBoundPassAndRechecksProjectContext() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("main.dart")
+        let marker = root.appendingPathComponent("context")
+        try Data("original".utf8).write(to: marker)
+        try Data("void main() {}".utf8).write(to: source)
+        let store = ChangeStore(storageDirectory: root.appendingPathComponent("backups"))
+        let model = RefactorPanelModel(sourceContextCheck: {
+            guard try Data(contentsOf: marker) == Data("original".utf8) else { throw FlutterProjectError.invalidManifest }
+        }, changeStore: store)
+        let item = try RefactorCandidate.extract(output: "void main() { print(1); }", relativePath: "main.dart",
+            originalSHA256: FileDigest.sha256(Data("void main() {}".utf8)),
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        model.candidates = [item]
+        model.syntaxResults["main.dart"] = .init(replacementSHA256: FileDigest.sha256(item.replacement.replacement), status: .passed, language: .dart)
+        await model.show(item, root: root)
+        await model.prepareApplication(root: root)
+        let approval = try #require(model.applicationApproval)
+        try Data("changed".utf8).write(to: marker)
+        await model.confirmApplication(approval, acknowledgesRisk: true)
+        #expect(model.lastAppliedTransaction == nil)
+        #expect(try String(contentsOf: source, encoding: .utf8) == "void main() {}")
+        try Data("original".utf8).write(to: marker)
+        await model.prepareApplication(root: root)
+        await model.confirmApplication(try #require(model.applicationApproval), acknowledgesRisk: true)
+        let id = try #require(model.lastAppliedTransaction)
+        #expect(try Data(contentsOf: source) == item.replacement.replacement)
+        try await store.restore(transactionID: id)
+        #expect(try String(contentsOf: source, encoding: .utf8) == "void main() {}")
+    }
     @Test func typecheckCannotValidateUnlistedCandidateAndResetClearsResults() async throws {
         let model = RefactorPanelModel()
         let item = try RefactorCandidate.extract(output: "struct A {}", relativePath: "A.swift", originalSHA256: "original",

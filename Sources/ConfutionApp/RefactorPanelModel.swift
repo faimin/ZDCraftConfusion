@@ -322,12 +322,13 @@ import ConfutionCore
 
     func prepareApplication(root: URL) async {
         guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
-              preview.relativePath.lowercased().hasSuffix(".swift"),
+              ["swift", "dart"].contains(URL(fileURLWithPath: preview.relativePath).pathExtension),
               let candidate = candidates.first(where: { $0.replacement.relativePath == preview.relativePath && $0.replacement.replacement == preview.replacement }) else { return }
         let current = token
         let request = UUID()
         applicationRequest = request
         do {
+            try sourceContextCheck?()
             let approval = try await application.prepare(root: root, candidate: candidate, validation: syntaxResults[preview.relativePath])
             guard token == current, applicationRequest == request else { await application.discard(id: approval.id); return }
             applicationApproval = approval
@@ -349,6 +350,7 @@ import ConfutionCore
         let access = approval.root.startAccessingSecurityScopedResource()
         defer { if access { approval.root.stopAccessingSecurityScopedResource() } }
         do {
+            try sourceContextCheck?()
             let transaction = try await application.confirm(id: approval.id)
             lastAppliedTransaction = transaction
             candidates.removeAll { $0.replacement.relativePath == approval.preview.relativePath }
