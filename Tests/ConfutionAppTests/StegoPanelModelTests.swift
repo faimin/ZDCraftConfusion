@@ -4,6 +4,44 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct StegoPanelModelTests {
+    @Test func multiCarrierWorkflowExportsEachShardAndClearsOnKeyChange() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")!
+        let urls = (0..<3).map { dir.appendingPathComponent("carrier-\($0).png") }
+        for url in urls { try png.write(to: url) }
+        let payload = Data("multi carrier payload".utf8)
+        let payloadURL = dir.appendingPathComponent("input.bin")
+        try payload.write(to: payloadURL)
+        let model = StegoPanelModel()
+        model.generateKey()
+        let key = try #require(Data(base64Encoded: model.keyText))
+        try await model.loadCarriers(urls)
+        try await model.load(payloadURL, asCarrier: false)
+        await model.embedShards()
+        #expect(model.shardOutputs.count == 3)
+        let outputs = model.shardOutputs
+        for index in 0..<3 {
+            model.selectShard(index)
+            #expect(model.output == outputs[index])
+        }
+        let frames = try outputs.map { try PNGCarrier.extract(from: $0) }
+        #expect(try StegoContainer.open(StegoShard.join(frames), key: key) == payload)
+        for (index, url) in urls.enumerated() { try outputs[index].write(to: url) }
+        try await model.loadCarriers(urls.reversed())
+        await model.extractShards()
+        #expect(model.output == payload)
+        #expect(!model.outputIsPNG)
+        await #expect(throws: StegoError.self) { try await model.loadCarriers([urls[0]]) }
+        #expect(model.output == nil)
+        #expect(model.shardOutputs.isEmpty)
+        #expect(model.carriers.isEmpty)
+        model.keyText = "changed"
+        #expect(model.output == nil)
+        #expect(model.shardOutputs.isEmpty)
+    }
+
     @Test func changingKeyDuringProcessingCannotPublishOldKeyOutput() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

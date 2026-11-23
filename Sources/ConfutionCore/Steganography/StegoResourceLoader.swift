@@ -4,6 +4,23 @@ import Darwin
 /// Companion runtime entry point. The caller supplies a raw 256-bit key from
 /// its own key management; keys are never embedded in PNGs or generated code.
 public enum StegoResourceLoader {
+    public static func loadShards(from urls: [URL], key: Data) throws -> Data {
+        guard (2...StegoShard.maxShards).contains(urls.count) else { throw StegoError.sizeLimit }
+        var shards: [Data] = []
+        var carrierBytes = 0
+        var shardBytes = 0
+        for url in urls {
+            let data = try readRegularFile(from: url, maxBytes: PNGCarrier.maxCarrierBytes)
+            carrierBytes += data.count
+            guard carrierBytes <= StegoShard.maxAggregateCarrierBytes else { throw StegoError.sizeLimit }
+            let shard = try PNGCarrier.extract(from: data)
+            shardBytes += shard.count
+            guard shardBytes <= PNGCarrier.maxContainerBytes + StegoShard.maxShards * 73 else { throw StegoError.sizeLimit }
+            shards.append(shard)
+        }
+        return try StegoContainer.open(StegoShard.join(shards), key: key)
+    }
+
     public static func load(from url: URL, key: Data) throws -> Data {
         let data = try readRegularFile(from: url, maxBytes: PNGCarrier.maxCarrierBytes)
         return try StegoContainer.open(PNGCarrier.extract(from: data), key: key)

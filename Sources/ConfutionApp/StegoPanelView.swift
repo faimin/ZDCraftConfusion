@@ -3,7 +3,10 @@ import UniformTypeIdentifiers
 import ConfutionCore
 
 @MainActor @Observable final class StegoPanelModel {
-    var keyText = "" { didSet { revision = UUID(); output = nil } }
+    var keyText = "" { didSet { revision = UUID(); output = nil; shardOutputs = [] } }
+    private(set) var carriers: [Data] = []
+    private(set) var shardOutputs: [Data] = []
+    private(set) var selectedShard = 0
     private(set) var carrier: Data?
     private(set) var payload: Data?
     private(set) var output: Data?
@@ -15,10 +18,77 @@ import ConfutionCore
 
     func generateKey() { guard !busy else { return }; keyText = StegoContainer.generateKey().base64EncodedString() }
 
+    func loadCarriers(_ urls: [URL]) async throws {
+        guard !busy else { return }
+        revision = UUID(); output = nil; shardOutputs = []; carriers = []
+        guard (2...StegoShard.maxShards).contains(urls.count) else { throw StegoError.sizeLimit }
+        let current = UUID(); revision = current
+        output = nil; shardOutputs = []; busy = true
+        defer { busy = false }
+        let access = urls.map { $0.startAccessingSecurityScopedResource() }
+        defer { for (url, started) in zip(urls, access) where started { url.stopAccessingSecurityScopedResource() } }
+        let loaded = try await Task.detached {
+            var result: [Data] = []
+            var total = 0
+            for url in urls {
+                let data = try StegoResourceLoader.readRegularFile(from: url, maxBytes: PNGCarrier.maxCarrierBytes)
+                total += data.count
+                guard total <= StegoShard.maxAggregateCarrierBytes else { throw StegoError.sizeLimit }
+                _ = try PNGCarrier.capacity(of: data)
+                result.append(data)
+            }
+            return result
+        }.value
+        guard revision == current, !Task.isCancelled else { return }
+        carriers = loaded
+        status = "已读取 \(loaded.count) 个分片载体；输入总量最多 64 MiB。嵌入时会拒绝已有载荷。"
+    }
+
+    func embedShards() async { await processShards(extracting: false) }
+    func extractShards() async { await processShards(extracting: true) }
+
+    func selectShard(_ index: Int) {
+        guard !busy, shardOutputs.indices.contains(index) else { return }
+        selectedShard = index; output = shardOutputs[index]; outputIsPNG = true
+    }
+
+    private func processShards(extracting: Bool) async {
+        guard !busy else { return }
+        output = nil; shardOutputs = []
+        guard (2...StegoShard.maxShards).contains(carriers.count),
+              let key = Data(base64Encoded: keyText), key.count == 32,
+              extracting || payload != nil else { status = "请选择 2–32 个 PNG 和有效密钥；嵌入还需要明文文件。"; return }
+        let current = UUID(); revision = current
+        let carriers = carriers, payload = payload
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await Task.detached { () throws -> [Data] in
+                if extracting {
+                    var frames: [Data] = []
+                    var bytes = 0
+                    for carrier in carriers {
+                        let frame = try PNGCarrier.extract(from: carrier)
+                        bytes += frame.count
+                        guard bytes <= PNGCarrier.maxContainerBytes + StegoShard.maxShards * 73 else { throw StegoError.sizeLimit }
+                        frames.append(frame)
+                    }
+                    return [try StegoContainer.open(StegoShard.join(frames), key: key)]
+                }
+                return try StegoShard.embed(payload!, key: key, carriers: carriers)
+            }.value
+            guard revision == current, !Task.isCancelled else { return }
+            outputIsPNG = !extracting
+            if extracting { output = result[0] }
+            else { shardOutputs = result; selectedShard = 0; output = result[0] }
+            status = extracting ? "分片完整且认证成功；导出结果是明文。" : "已生成 \(result.count) 个 PNG 分片；请逐一导出并保存全部分片，缺一不可。"
+        } catch { if revision == current { status = "分片处理失败：缺片、重复、混组、容量或认证错误；没有结果。" } }
+    }
+
     func load(_ url: URL, asCarrier: Bool) async throws {
         guard !busy else { return }
         let current = UUID(); revision = current
-        output = nil; busy = true
+        output = nil; shardOutputs = []; busy = true
         defer { busy = false }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -31,7 +101,7 @@ import ConfutionCore
         if asCarrier {
             carrier = data; capacity = bytes
         } else { payload = data }
-        revision = UUID(); output = nil
+        revision = UUID(); output = nil; shardOutputs = []
         status = asCarrier ? "PNG 结构和 CRC 已检查；可追加容器 \(capacity) 字节，不代表像素解码已验证。" : "已读取待嵌入文件 \(data.count) 字节。"
     }
 
@@ -40,7 +110,7 @@ import ConfutionCore
 
     private func process(extracting: Bool) async {
         guard !busy else { return }
-        output = nil
+        output = nil; shardOutputs = []
         guard let carrier, let key = Data(base64Encoded: keyText), key.count == 32,
               extracting || payload != nil else { status = "请选择有效输入并提供 Base64 编码的 32 字节密钥。"; return }
         let payload = payload
@@ -61,7 +131,7 @@ import ConfutionCore
     }
 
     func clear() {
-        revision = UUID(); keyText = ""; carrier = nil; payload = nil; output = nil; capacity = 0
+        revision = UUID(); keyText = ""; carrier = nil; payload = nil; output = nil; capacity = 0; carriers = []; shardOutputs = []
         status = "已清空内存引用；不保证内存安全擦除。"
     }
 }
@@ -82,10 +152,11 @@ struct StegoPanelView: View {
     @State private var importing = false
     @State private var importCarrier = true
     @State private var exporting = false
+    @State private var importingShards = false
     var body: some View {
         Form {
             Section("PNG 认证加密载荷") {
-                Text("新应用自有格式：可选 LZFSE 压缩 + AES-256-GCM + PNG 私有附加块，不改变原图像块。不是像素 LSB 隐藏，附加数据可被检测或被优化器删除；不兼容原程序。载体最多 32 MiB，明文最多 8 MiB。提供本地开发加载器 Pod 规格；尚无分片或项目资源事务。")
+                Text("新应用自有格式：可选 LZFSE 压缩 + AES-256-GCM + PNG 私有附加块，不改变原图像块。不是像素 LSB 隐藏，附加数据可被检测或被优化器删除；不兼容原程序。载体最多 32 MiB，明文最多 8 MiB。提供本地开发加载器 Pod 规格；尚无项目资源事务。")
                 HStack {
                     Button("选择 PNG") { importCarrier = true; importing = true }
                     Button("选择待嵌入文件") { importCarrier = false; importing = true }
@@ -102,6 +173,22 @@ struct StegoPanelView: View {
                 Text("导出可能覆盖你在保存面板中选择的文件；请使用新路径保留原载体。解密结果是明文，导出前确认保存位置。密钥丢失无法恢复；此处不会自动保存密钥。")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(model.busy || exporting)
+            Section("多 PNG 分片") {
+                Button("选择 2–32 个 PNG") { importingShards = true }
+                Text("已选 \(model.carriers.count) 个 · 总输入/输出分别最多 64 MiB。分片头可见；只在重组完整且通过 AES-GCM 认证后返回明文，输入顺序不限。")
+                    .font(.caption)
+                HStack {
+                    Button("加密分片并嵌入") { Task { await model.embedShards() } }
+                    Button("重组并认证解密") { Task { await model.extractShards() } }
+                }
+                if !model.shardOutputs.isEmpty {
+                    Picker("选择待导出分片", selection: Binding(get: { model.selectedShard }, set: { model.selectShard($0) })) {
+                        ForEach(0..<model.shardOutputs.count, id: \.self) { index in Text("分片 \(index + 1)").tag(index) }
+                    }
+                    Text("使用上方导出按钮逐一保存全部分片；文件名须不同，未保存分片会导致无法恢复。")
+                        .font(.caption)
+                }
+            }.disabled(model.busy || exporting)
             Text(model.status).textSelection(.enabled)
             if model.busy { ProgressView("正在处理…") }
             Button("清空输入和结果") { model.clear() }.disabled(model.busy || exporting)
@@ -113,9 +200,15 @@ struct StegoPanelView: View {
                 catch { model.status = "读取失败；请选择限额内的普通文件及有效 PNG。" }
             }
         }
+        .fileImporter(isPresented: $importingShards, allowedContentTypes: [.png], allowsMultipleSelection: true) { result in
+            Task {
+                do { try await model.loadCarriers(result.get()) }
+                catch { model.status = "多载体读取失败：请选择 2–32 个限额内的普通 PNG 文件。" }
+            }
+        }
         .fileExporter(isPresented: $exporting, document: model.output.map { StegoExportDocument(bytes: $0) },
             contentType: model.outputIsPNG ? .png : .data,
-            defaultFilename: model.outputIsPNG ? "Confution-carrier.png" : "Confution-extracted.bin") { result in
+            defaultFilename: model.outputIsPNG ? (model.shardOutputs.isEmpty ? "Confution-carrier.png" : "Confution-part-\(model.selectedShard + 1).png") : "Confution-extracted.bin") { result in
                 switch result {
                 case .success: model.status = "已按所选位置导出。项目资源未自动替换。"
                 case .failure: model.status = "导出失败；内存结果仍可重试。"
