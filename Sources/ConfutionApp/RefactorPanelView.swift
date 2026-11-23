@@ -5,16 +5,22 @@ struct RefactorPanelView: View {
     let snapshot: ProjectSnapshot
     @State private var model: RefactorPanelModel
 
-    init(snapshot: ProjectSnapshot, changeStore: ChangeStore) {
+    init(snapshot: ProjectSnapshot, changeStore: ChangeStore, sourceContextCheck: (@Sendable () throws -> Void)? = nil) {
         self.snapshot = snapshot
-        _model = State(initialValue: RefactorPanelModel(changeStore: changeStore))
+        _model = State(initialValue: RefactorPanelModel(sourceContextCheck: sourceContextCheck, changeStore: changeStore))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("AI 候选生成 · 预览阶段").font(.title2)
-            Text("逐文件生成完整替换候选；尚无跨文件语义验证或自动应用。每文件输入/输出 1 MiB，候选总计 32 MiB。")
-                .font(.caption).foregroundStyle(.secondary)
+             Text("逐文件生成完整替换候选；尚无跨文件语义验证或自动应用。每文件输入/输出 1 MiB，候选总计 32 MiB。")
+                 .font(.caption).foregroundStyle(.secondary)
+             if snapshot.files.contains(where: { $0.relativePath.hasSuffix(".dart") }) {
+                 TextField("可信 dart 可执行程序绝对路径（仅语法检查）", text: $model.dartExecutablePath)
+                     .disabled(model.busy || model.isValidatingSyntax)
+                 Text("显式检查会执行所选本机程序。format --output=none 只检查私有临时副本，不运行项目、不下载依赖；不是 analyzer/构建验证。程序必须可信，非网络沙盒。")
+                     .font(.caption).foregroundStyle(.secondary)
+             }
             Toggle("使用本机 GGUF 文件模型（不调用云端）", isOn: $model.useLocalModel).disabled(model.busy)
             if model.useLocalModel {
                 Picker("本机配置", selection: $model.localModelID) {
@@ -102,7 +108,7 @@ struct RefactorPanelView: View {
             if let preview = model.preview {
                 Text("\(preview.relativePath) · 构建/行为未验证").font(.headline)
                 Button("审阅单文件应用…") { Task { await model.prepareApplication(root: snapshot.root) } }
-                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || model.syntaxResults[preview.relativePath]?.status != .passed)
+                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || !preview.relativePath.lowercased().hasSuffix(".swift") || model.syntaxResults[preview.relativePath]?.status != .passed)
                 HSplitView {
                     sourcePane("原文", data: preview.original)
                     sourcePane("AI 候选", data: preview.replacement)

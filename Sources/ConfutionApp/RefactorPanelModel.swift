@@ -38,6 +38,8 @@ import ConfutionCore
     private var preparation = UUID()
     private var previewRequest = UUID()
     private let syntaxValidator = SwiftSyntaxValidator()
+    var dartExecutablePath = ""
+    private let sourceContextCheck: (@Sendable () throws -> Void)?
     private let typecheckValidator = SwiftTypecheckValidator()
     private var typecheckOperation: Task<SwiftTypecheckResult, Error>?
     private let changeStore: ChangeStore
@@ -48,11 +50,13 @@ import ConfutionCore
     private let prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)?
     private let loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])?
 
-    init(prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)? = nil,
+    init(sourceContextCheck: (@Sendable () throws -> Void)? = nil,
+         prepareApproval: (@MainActor (ProjectSnapshot, [String], ProviderConfiguration) async throws -> SourceTransmissionConsent)? = nil,
          loadPreview: (@MainActor (RefactorCandidate, URL) async throws -> [ChangePreview])? = nil,
           changeStore: ChangeStore = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions")),
           checkpointStore: RefactorCheckpointStore = RefactorCheckpointStore(directory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/checkpoints"))) {
         self.checkpointStore = checkpointStore
+        self.sourceContextCheck = sourceContextCheck
         gate = RefactorConsentGate(checkpointStore: checkpointStore)
         localGate = LocalRefactorConsentGate(checkpointStore: checkpointStore)
         self.prepareApproval = prepareApproval
@@ -176,6 +180,7 @@ import ConfutionCore
                 guard saved.contains(approval.provider) else { throw ProviderError.invalidConfiguration }
                 let credential = try await KeychainCredentialStore().read(providerID: approval.provider.id)
                 try Task.checkCancellation()
+                try sourceContextCheck?()
                 let backend = RetryingModelBackend(backend: ScheduledModelBackend(
                     backend: HTTPModelBackend(provider: approval.provider, credential: credential),
                     providerID: approval.provider.id, policy: approval.provider.schedulingPolicy))
@@ -258,6 +263,7 @@ import ConfutionCore
                     await localGate.discard(id: approval.id)
                     throw ProviderError.invalidConfiguration
                 }
+                try sourceContextCheck?()
                 let result = try await localGate.confirm(id: approval.id)
                 try Task.checkCancellation()
                 guard token == current else { return }
@@ -278,7 +284,14 @@ import ConfutionCore
               candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
         let current = token
         isValidatingSyntax = true
-        let task = Task { try await syntaxValidator.validate(candidate) }
+        let dartPath = dartExecutablePath
+        let task = Task {
+            if candidate.replacement.relativePath.hasSuffix(".dart") {
+                guard dartPath.hasPrefix("/") else { throw ProviderError.invalidConfiguration }
+                return try await DartSyntaxValidator(executable: URL(fileURLWithPath: dartPath)).validate(candidate)
+            }
+            return try await syntaxValidator.validate(candidate)
+        }
         syntaxOperation = task
         defer { if token == current { isValidatingSyntax = false; syntaxOperation = nil } }
         do {
@@ -309,6 +322,7 @@ import ConfutionCore
 
     func prepareApplication(root: URL) async {
         guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
+              preview.relativePath.lowercased().hasSuffix(".swift"),
               let candidate = candidates.first(where: { $0.replacement.relativePath == preview.relativePath && $0.replacement.replacement == preview.replacement }) else { return }
         let current = token
         let request = UUID()
