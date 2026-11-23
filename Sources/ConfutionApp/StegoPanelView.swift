@@ -3,7 +3,11 @@ import UniformTypeIdentifiers
 import ConfutionCore
 
 @MainActor @Observable final class StegoPanelModel {
-    var keyText = "" { didSet { revision = UUID(); output = nil; shardOutputs = [] } }
+    var keyText = "" { didSet { revision = UUID(); output = nil; shardOutputs = []; applicationApproval = nil } }
+    private(set) var applicationApproval: StegoApplicationApproval?
+    private(set) var lastTransaction: UUID?
+    private let application: StegoApplication
+    private var approvedRevision: UUID?
     private(set) var carriers: [Data] = []
     private(set) var shardOutputs: [Data] = []
     private(set) var selectedShard = 0
@@ -16,10 +20,56 @@ import ConfutionCore
     var outputIsPNG = false
     private var revision = UUID()
 
+    init(changeStore: ChangeStore = ChangeStore(storageDirectory: URL.applicationSupportDirectory.appending(path: "ConfutionNative/transactions"))) {
+        application = StegoApplication(store: changeStore)
+    }
+
+    func prepareApplication(root: URL, paths: [String]) async {
+        guard !busy else { return }
+        applicationApproval = nil
+        let outputs = shardOutputs.isEmpty ? (outputIsPNG ? output.map { [$0] } ?? [] : []) : shardOutputs
+        let originals = shardOutputs.isEmpty ? carrier.map { [$0] } ?? [] : carriers
+        guard !outputs.isEmpty, paths.count == outputs.count, originals.count == outputs.count else {
+            status = "每个生成 PNG 必须对应一个项目内现有 PNG 相对路径；明文不能应用。"; return
+        }
+        let current = revision
+        busy = true
+        defer { busy = false }
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        do {
+            let replacements = paths.indices.map { FileReplacement(relativePath: paths[$0],
+                expectedOriginalSHA256: FileDigest.sha256(originals[$0]), replacement: outputs[$0]) }
+            let approval = try await application.prepare(root: root, replacements: replacements)
+            guard revision == current, !Task.isCancelled else { await application.discard(id: approval.id); return }
+            approvedRevision = current; applicationApproval = approval
+        } catch { status = "无法准备资源应用：路径、原文件快照或 PNG 候选无效。" }
+    }
+
+    func discardApplication() {
+        let id = applicationApproval?.id
+        applicationApproval = nil; approvedRevision = nil
+        if let id { Task { await application.discard(id: id) } }
+    }
+
+    func confirmApplication(_ approval: StegoApplicationApproval) async {
+        guard !busy, applicationApproval?.id == approval.id, approvedRevision == revision else { return }
+        applicationApproval = nil; approvedRevision = nil; busy = true
+        defer { busy = false }
+        let access = approval.root.startAccessingSecurityScopedResource()
+        defer { if access { approval.root.stopAccessingSecurityScopedResource() } }
+        do {
+            lastTransaction = try await application.confirm(id: approval.id)
+            output = nil; shardOutputs = []
+            status = "PNG 资源已应用并备份；可在任务与恢复中按事务恢复。未验证工程构建。"
+        } catch { status = "应用中止：冲突或写入失败。请到任务与恢复检查可能的部分事务，不会强制覆盖。" }
+    }
+
     func generateKey() { guard !busy else { return }; keyText = StegoContainer.generateKey().base64EncodedString() }
 
     func loadCarriers(_ urls: [URL]) async throws {
         guard !busy else { return }
+        discardApplication()
         revision = UUID(); output = nil; shardOutputs = []; carriers = []
         guard (2...StegoShard.maxShards).contains(urls.count) else { throw StegoError.sizeLimit }
         let current = UUID(); revision = current
@@ -54,6 +104,7 @@ import ConfutionCore
 
     private func processShards(extracting: Bool) async {
         guard !busy else { return }
+        discardApplication()
         output = nil; shardOutputs = []
         guard (2...StegoShard.maxShards).contains(carriers.count),
               let key = Data(base64Encoded: keyText), key.count == 32,
@@ -87,6 +138,7 @@ import ConfutionCore
 
     func load(_ url: URL, asCarrier: Bool) async throws {
         guard !busy else { return }
+        discardApplication()
         let current = UUID(); revision = current
         output = nil; shardOutputs = []; busy = true
         defer { busy = false }
@@ -110,6 +162,7 @@ import ConfutionCore
 
     private func process(extracting: Bool) async {
         guard !busy else { return }
+        discardApplication()
         output = nil; shardOutputs = []
         guard let carrier, let key = Data(base64Encoded: keyText), key.count == 32,
               extracting || payload != nil else { status = "请选择有效输入并提供 Base64 编码的 32 字节密钥。"; return }
@@ -131,6 +184,7 @@ import ConfutionCore
     }
 
     func clear() {
+        discardApplication()
         revision = UUID(); keyText = ""; carrier = nil; payload = nil; output = nil; capacity = 0; carriers = []; shardOutputs = []
         status = "已清空内存引用；不保证内存安全擦除。"
     }
@@ -148,7 +202,9 @@ private struct StegoExportDocument: FileDocument {
 }
 
 struct StegoPanelView: View {
+    var projectRoot: URL?
     @State private var model = StegoPanelModel()
+    @State private var resourcePaths = ""
     @State private var importing = false
     @State private var importCarrier = true
     @State private var exporting = false
@@ -156,7 +212,7 @@ struct StegoPanelView: View {
     var body: some View {
         Form {
             Section("PNG 认证加密载荷") {
-                Text("新应用自有格式：可选 LZFSE 压缩 + AES-256-GCM + PNG 私有附加块，不改变原图像块。不是像素 LSB 隐藏，附加数据可被检测或被优化器删除；不兼容原程序。载体最多 32 MiB，明文最多 8 MiB。提供本地开发加载器 Pod 规格；尚无项目资源事务。")
+                Text("新应用自有格式：可选 LZFSE 压缩 + AES-256-GCM + PNG 私有附加块，不改变原图像块。不是像素 LSB 隐藏，附加数据可被检测或被优化器删除；不兼容原程序。载体最多 32 MiB，明文最多 8 MiB。提供本地开发加载器 Pod 规格；资源应用需单独审阅确认。")
                 HStack {
                     Button("选择 PNG") { importCarrier = true; importing = true }
                     Button("选择待嵌入文件") { importCarrier = false; importing = true }
@@ -173,6 +229,19 @@ struct StegoPanelView: View {
                 Text("导出可能覆盖你在保存面板中选择的文件；请使用新路径保留原载体。解密结果是明文，导出前确认保存位置。密钥丢失无法恢复；此处不会自动保存密钥。")
                     .font(.caption).foregroundStyle(.secondary)
             }.disabled(model.busy || exporting)
+            if let root = projectRoot {
+                Section("应用到已选项目的现有资源") {
+                    Text(root.path).textSelection(.enabled)
+                    Text("每行填写一个 PNG 相对路径，顺序对应导入载体顺序。仅替换内容哈希与导入原载体一致的现有文件；不新增、不移动、不写入解密明文。")
+                        .font(.caption)
+                    TextEditor(text: $resourcePaths).frame(height: 70).accessibilityLabel("项目资源相对路径，每行一个")
+                    Button("审阅资源应用…") {
+                        let paths = resourcePaths.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                        Task { await model.prepareApplication(root: root, paths: paths) }
+                    }
+                    if let id = model.lastTransaction { Text("最近资源事务：\(id)").textSelection(.enabled) }
+                }.disabled(model.busy || exporting)
+            }
             Section("多 PNG 分片") {
                 Button("选择 2–32 个 PNG") { importingShards = true }
                 Text("已选 \(model.carriers.count) 个 · 总输入/输出分别最多 64 MiB。分片头可见；只在重组完整且通过 AES-GCM 认证后返回明文，输入顺序不限。")
@@ -215,5 +284,25 @@ struct StegoPanelView: View {
                 }
             }
         .onDisappear { model.clear() }
+        .onChange(of: projectRoot) { _, _ in model.clear() }
+        .sheet(item: Binding(get: { model.applicationApproval }, set: { if $0 == nil { model.discardApplication() } })) { approval in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("确认替换 PNG 资源").font(.title2)
+                Text(approval.root.path).textSelection(.enabled)
+                Text("将备份并替换以下全部现有文件。多文件不是文件系统级原子事务；中途失败可能部分应用，请使用任务与恢复。图片附加块可能被构建工具删除；工程构建和运行行为未验证。密钥不会保存到备份或日志。")
+                List(approval.previews) { preview in
+                    VStack(alignment: .leading) {
+                        Text(preview.relativePath)
+                        Text("\(preview.original.count) → \(preview.replacement.count) 字节").font(.caption)
+                        Text("候选 SHA-256：\(FileDigest.sha256(preview.replacement))").font(.caption).textSelection(.enabled)
+                    }
+                }
+                HStack {
+                    Button("取消", role: .cancel) { model.discardApplication() }
+                    Spacer()
+                    Button("确认备份并替换全部资源", role: .destructive) { Task { await model.confirmApplication(approval) } }
+                }
+            }.padding(24).frame(width: 680, height: 460)
+        }
     }
 }

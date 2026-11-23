@@ -16,16 +16,35 @@ public actor ChangeStore {
     }
 
     public func apply(_ changeSet: ChangeSet) async throws -> UUID {
+        try await apply(changeSet, expectedRoot: nil, maxFileBytes: nil)
+    }
+
+    func apply(_ changeSet: ChangeSet, expectedRoot: (UInt64, UInt64)?, maxFileBytes: Int?) async throws -> UUID {
+        func checkRoot() throws {
+            guard let expectedRoot else { return }
+            let url = changeSet.projectRoot
+            guard url.standardizedFileURL.resolvingSymlinksInPath() == url else { throw ChangeError.invalidPath(url.path) }
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory,
+                  (attributes[.systemNumber] as? NSNumber)?.uint64Value == expectedRoot.0,
+                  (attributes[.systemFileNumber] as? NSNumber)?.uint64Value == expectedRoot.1 else { throw ChangeError.invalidPath(url.path) }
+        }
+        func read(_ file: URL) throws -> Data {
+            if let maxFileBytes { return try StegoResourceLoader.readRegularFile(from: file, maxBytes: maxFileBytes) }
+            return try Data(contentsOf: file)
+        }
+        try checkRoot()
         let root = changeSet.projectRoot.standardizedFileURL.resolvingSymlinksInPath()
         var seen: Set<String> = []
         var originals: [Data] = []
         for item in changeSet.replacements {
             try Task.checkCancellation()
+            try checkRoot()
             guard seen.insert(item.relativePath.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
                 throw ChangeError.duplicatePath(item.relativePath)
             }
             let file = try ChangeValidator.file(root: root, relativePath: item.relativePath)
-            let data = try Data(contentsOf: file)
+            let data = try read(file)
             guard FileDigest.sha256(data) == item.expectedOriginalSHA256 else { throw ChangeError.conflict(item.relativePath) }
             originals.append(data)
         }
@@ -43,8 +62,10 @@ public actor ChangeStore {
         for (index, item) in changeSet.replacements.enumerated() {
             try Task.checkCancellation()
             try beforeCommit(index)
+            try checkRoot()
             let file = try ChangeValidator.file(root: root, relativePath: item.relativePath)
-            guard FileDigest.sha256(try Data(contentsOf: file)) == item.expectedOriginalSHA256 else { throw ChangeError.conflict(item.relativePath) }
+            guard FileDigest.sha256(try read(file)) == item.expectedOriginalSHA256 else { throw ChangeError.conflict(item.relativePath) }
+            try checkRoot()
             try item.replacement.write(to: file, options: .atomic)
             journal.entries[index].state = .applied
             try save(journal)

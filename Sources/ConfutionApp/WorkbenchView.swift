@@ -20,7 +20,7 @@ struct WorkbenchView: View {
                 Divider()
                 if selection == .project { projectPanel }
                  else if selection == .recovery { recoveryPanel }
-                 else if selection == .steganography { StegoPanelView() }
+                 else if selection == .steganography { StegoPanelView(projectRoot: model.project) }
                 else if selection == .models {
                     TabView {
                         ProviderSettingsView().tabItem { Label("服务连接", systemImage: "network") }

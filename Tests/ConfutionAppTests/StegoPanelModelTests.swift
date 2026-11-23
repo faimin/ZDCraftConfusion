@@ -4,6 +4,36 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct StegoPanelModelTests {
+    @Test func applicationRequiresReviewAndInputChangesInvalidateApproval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=")!
+        let url = root.appendingPathComponent("asset.png")
+        try png.write(to: url)
+        let payload = root.appendingPathComponent("input.bin")
+        try Data("payload".utf8).write(to: payload)
+        let store = ChangeStore(storageDirectory: root.appendingPathComponent("backups"))
+        let model = StegoPanelModel(changeStore: store)
+        model.generateKey()
+        try await model.load(url, asCarrier: true)
+        try await model.load(payload, asCarrier: false)
+        await model.embed()
+        await model.prepareApplication(root: root, paths: ["asset.png"])
+        let stale = try #require(model.applicationApproval)
+        #expect(try Data(contentsOf: url) == png)
+        model.keyText = StegoContainer.generateKey().base64EncodedString()
+        await model.confirmApplication(stale)
+        #expect(try Data(contentsOf: url) == png)
+        await model.embed()
+        await model.prepareApplication(root: root, paths: ["asset.png"])
+        let approval = try #require(model.applicationApproval)
+        await model.confirmApplication(approval)
+        let transaction = try #require(model.lastTransaction)
+        #expect(try Data(contentsOf: url) != png)
+        try await store.restore(transactionID: transaction)
+        #expect(try Data(contentsOf: url) == png)
+    }
     @Test func multiCarrierWorkflowExportsEachShardAndClearsOnKeyChange() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
