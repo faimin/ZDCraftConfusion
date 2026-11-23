@@ -35,6 +35,45 @@ private actor RetryWaits {
 }
 
 struct RetryingModelBackendTests {
+    @Test func jitterAddsBoundedSpreadWithoutShorteningServerWait() async throws {
+        for (sample, expected) in [(0.0, [1.0, 2.0]), (0.5, [1.25, 2.5]), (1.0, [1.5, 3.0])] {
+            let waits = RetryWaits()
+            let backend = RetryingModelBackend(backend: RetryFixture(failures: 2), sleep: { await waits.record($0) }, randomUnit: { sample })
+            for try await _ in backend.generate(request) {}
+            #expect(await waits.values == expected.map { Duration.seconds($0) })
+        }
+        for (server, expected) in [(7.0, 7.5), (59.9, 60.0), (60.0, 60.0)] {
+            let waits = RetryWaits()
+            let backend = RetryingModelBackend(backend: RetryFixture(failures: 1, error: ModelTransportError.retryableStatus(429, retryAfter: server)),
+                sleep: { await waits.record($0) }, randomUnit: { 1 })
+            for try await _ in backend.generate(request) {}
+            #expect(await waits.values == [.seconds(expected)])
+        }
+    }
+
+    @Test func invalidRandomSamplesFailClosedBeforeAnotherAttempt() async {
+        for sample in [Double.nan, Double.infinity, -0.1, 1.1] {
+            let fixture = RetryFixture(failures: 10)
+            let waits = RetryWaits()
+            let backend = RetryingModelBackend(backend: fixture, sleep: { await waits.record($0) }, randomUnit: { sample })
+            await #expect(throws: (any Error).self) { for try await _ in backend.generate(request) {} }
+            #expect(await fixture.calls.count == 1)
+            #expect(await waits.values.isEmpty)
+        }
+    }
+
+    @Test func partialOutputDoesNotConsultJitterOrReplaceOriginalFailure() async {
+        let fixture = RetryFixture(failures: 10, partial: true)
+        let waits = RetryWaits()
+        let backend = RetryingModelBackend(backend: fixture, sleep: { await waits.record($0) }, randomUnit: { .nan })
+        do {
+            for try await _ in backend.generate(request) {}
+            Issue.record("Expected original failure")
+        } catch ModelTransportError.httpStatus(let code) { #expect(code == 503) }
+        catch { Issue.record("Jitter must not replace partial-stream error") }
+        #expect(await fixture.calls.count == 1)
+        #expect(await waits.values.isEmpty)
+    }
     @Test func honorsBoundedRetryAfterAndDoesNotRetryLongWaitOrPartialOutput() async throws {
         let fixture = RetryFixture(failures: 1, error: ModelTransportError.retryableStatus(429, retryAfter: 7))
         let waits = RetryWaits()

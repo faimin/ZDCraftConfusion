@@ -160,7 +160,7 @@ struct RefactorPanelView: View {
                     Text("已选择本地检查点：生成代码将以私有权限明文保存，不含密钥或发送授权。恢复候选 \(approval.restoredCandidates.count) 个，本次仅发送下列 \(approval.paths.count) 个剩余文件。")
                         .font(.caption)
                 }
-                Text("限流、服务暂不可用或连接建立失败且尚无事件时，同一文件最多尝试 3 次（基础等待 1 秒、2 秒；有效 Retry-After 可延长至 60 秒，超过则停止）。可能重复传输并产生费用。不切换端点或模型，收到任何事件后不自动重试。")
+                Text("限流、服务暂不可用或连接建立失败且尚无事件时，同一文件最多尝试 3 次。基础等待 1 秒、2 秒，分别增加 0–0.5 秒、0–1 秒随机抖动；有效 Retry-After 为最低等待要求，总等待最多 60 秒，服务要求超过 60 秒则停止。可能重复传输并产生费用。不切换端点或模型，收到任何事件后不自动重试。")
                     .font(.caption).foregroundStyle(.secondary)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {

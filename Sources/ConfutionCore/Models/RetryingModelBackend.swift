@@ -5,15 +5,19 @@ import Foundation
 public struct RetryingModelBackend: ModelBackend {
     private let backend: any ModelBackend
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let randomUnit: @Sendable () -> Double
 
     public init(backend: any ModelBackend) {
         self.backend = backend
         sleep = { try await Task.sleep(for: $0) }
+        randomUnit = { Double.random(in: 0...1) }
     }
 
-    init(backend: any ModelBackend, sleep: @escaping @Sendable (Duration) async throws -> Void) {
+    init(backend: any ModelBackend, sleep: @escaping @Sendable (Duration) async throws -> Void,
+         randomUnit: @escaping @Sendable () -> Double = { 0 }) {
         self.backend = backend
         self.sleep = sleep
+        self.randomUnit = randomUnit
     }
 
     public func listModels() async throws -> [ModelDescriptor] {
@@ -52,6 +56,11 @@ public struct RetryingModelBackend: ModelBackend {
                                 guard seconds.isFinite, seconds >= 0, seconds <= 60 else { throw error }
                                 delay = max(baseline, seconds)
                             }
+                            // Additive jitter never undercuts Retry-After or
+                            // base backoff. Cap spread, not the server minimum.
+                            let sample = randomUnit()
+                            guard sample.isFinite, (0...1).contains(sample) else { throw ProviderError.invalidConfiguration }
+                            delay = min(60, delay + baseline * 0.5 * sample)
                             try await sleep(.seconds(delay))
                         }
                     }
