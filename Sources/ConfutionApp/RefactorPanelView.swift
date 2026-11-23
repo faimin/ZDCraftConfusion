@@ -75,8 +75,13 @@ struct RefactorPanelView: View {
                             if let result = model.syntaxResults[candidate.replacement.relativePath] {
                                 Text(syntaxLabel(result.status)).font(.caption)
                             }
-                            Button("检查语法") { Task { await model.validateSyntax(candidate) } }
-                                .disabled(model.busy || model.isValidatingSyntax)
+                             Button("检查语法") { Task { await model.validateSyntax(candidate) } }
+                                 .disabled(model.busy || model.isValidatingSyntax)
+                             if let result = model.typecheckResults[candidate.replacement.relativePath] {
+                                 Text("单文件类型：\(result.status.rawValue)").font(.caption)
+                             }
+                             Button("检查单文件类型") { Task { await model.validateTypes(candidate) } }
+                                 .disabled(model.busy || model.isValidatingSyntax)
                         }
                     }
                     ForEach(model.failures, id: \.relativePath) { failure in
@@ -89,9 +94,11 @@ struct RefactorPanelView: View {
                 Button("审阅发送范围…") { Task { await model.prepare(snapshot) } }
                     .disabled(model.busy || model.isValidatingSyntax || model.paths.isEmpty || (model.useLocalModel ? model.localModelID == nil : model.providerID == nil))
                 if model.busy { ProgressView().controlSize(.small); Button("取消生成") { model.reset() } }
-                if model.isValidatingSyntax { ProgressView("检查语法…"); Button("取消检查") { model.reset() } }
+                 if model.isValidatingSyntax { ProgressView("检查候选…"); Button("取消检查") { model.reset() } }
             }
-            Text(model.status).font(.callout).textSelection(.enabled)
+             Text(model.status).font(.callout).textSelection(.enabled)
+             Text("单文件类型检查仅支持自包含的 Swift 标准库代码；含 import、宏、属性标记等保守拒绝（包括注释/字符串中的匹配）。只编译检查私有临时副本，不执行程序；不是工程类型/构建/行为验证，也不替代应用所需的语法检查。")
+                 .font(.caption).foregroundStyle(.secondary)
             if let preview = model.preview {
                 Text("\(preview.relativePath) · 构建/行为未验证").font(.headline)
                 Button("审阅单文件应用…") { Task { await model.prepareApplication(root: snapshot.root) } }

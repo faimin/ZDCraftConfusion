@@ -4,6 +4,20 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func typecheckCannotValidateUnlistedCandidateAndResetClearsResults() async throws {
+        let model = RefactorPanelModel()
+        let item = try RefactorCandidate.extract(output: "struct A {}", relativePath: "A.swift", originalSHA256: "original",
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        await model.validateTypes(item)
+        #expect(model.typecheckResults.isEmpty)
+        model.candidates = [item]
+        await model.validateTypes(item)
+        #expect(model.typecheckResults["A.swift"]?.status == .passed)
+        #expect(model.syntaxResults.isEmpty)
+        #expect(model.applicationApproval == nil)
+        model.reset()
+        #expect(model.typecheckResults.isEmpty)
+    }
     @Test func checkpointDeletionRequiresReviewedApprovalAndDoesNotClearCandidates() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

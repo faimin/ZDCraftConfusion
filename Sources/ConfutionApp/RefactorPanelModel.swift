@@ -15,6 +15,7 @@ import ConfutionCore
     var failures: [RefactorFailure] = []
     var preview: ChangePreview?
     var syntaxResults: [String: SyntaxValidationResult] = [:]
+    var typecheckResults: [String: SwiftTypecheckResult] = [:]
     var isValidatingSyntax = false
     var applicationApproval: CandidateApplicationApproval?
     var isApplying = false
@@ -37,6 +38,8 @@ import ConfutionCore
     private var preparation = UUID()
     private var previewRequest = UUID()
     private let syntaxValidator = SwiftSyntaxValidator()
+    private let typecheckValidator = SwiftTypecheckValidator()
+    private var typecheckOperation: Task<SwiftTypecheckResult, Error>?
     private let changeStore: ChangeStore
     private let application: CandidateApplication
     private var applicationRequest = UUID()
@@ -155,7 +158,7 @@ import ConfutionCore
         consent = nil
         busy = true
         candidates = []; failures = []; preview = nil
-        syntaxResults = [:]
+        syntaxResults = [:]; typecheckResults = [:]
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -224,6 +227,8 @@ import ConfutionCore
         token = UUID()
         operation?.cancel(); operation = nil
         syntaxOperation?.cancel(); syntaxOperation = nil
+        typecheckOperation?.cancel(); typecheckOperation = nil
+        typecheckResults = [:]
         syntaxResults = [:]; isValidatingSyntax = false
         busy = false; consent = nil; preview = nil
         previewRoot = nil
@@ -236,7 +241,7 @@ import ConfutionCore
         guard !busy, !isApplying, !isValidatingSyntax, localConsent?.id == approval.id else { return }
         localConsent = nil
         busy = true
-        candidates = []; failures = []; preview = nil; syntaxResults = [:]
+        candidates = []; failures = []; preview = nil; syntaxResults = [:]; typecheckResults = [:]
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -285,6 +290,23 @@ import ConfutionCore
         }
     }
 
+    func validateTypes(_ candidate: RefactorCandidate) async {
+        guard !busy, !isApplying, !isValidatingSyntax,
+              candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
+        let current = token
+        isValidatingSyntax = true
+        let task = Task { try await typecheckValidator.validate(candidate) }
+        typecheckOperation = task
+        defer { if token == current { isValidatingSyntax = false; typecheckOperation = nil } }
+        do {
+            let result = try await task.value
+            guard token == current else { return }
+            typecheckResults[candidate.replacement.relativePath] = result
+        } catch {
+            if token == current { status = "单文件类型检查已取消或无法完成；未修改文件。" }
+        }
+    }
+
     func prepareApplication(root: URL) async {
         guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
               let candidate = candidates.first(where: { $0.replacement.relativePath == preview.relativePath && $0.replacement.replacement == preview.replacement }) else { return }
@@ -317,6 +339,7 @@ import ConfutionCore
             lastAppliedTransaction = transaction
             candidates.removeAll { $0.replacement.relativePath == approval.preview.relativePath }
             syntaxResults[approval.preview.relativePath] = nil
+            typecheckResults[approval.preview.relativePath] = nil
             preview = nil
             status = "已应用单文件，事务 \(transaction)。构建/行为未验证；可在任务与恢复中恢复。"
         } catch { status = "应用失败或发生冲突。请检查任务与恢复中的事务；不会强制覆盖外部修改。" }

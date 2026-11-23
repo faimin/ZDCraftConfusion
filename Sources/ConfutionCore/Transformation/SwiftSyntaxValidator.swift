@@ -25,17 +25,20 @@ public actor SwiftSyntaxValidator {
     private let executable: URL
     private let timeout: Duration
     private let maxInputBytes: Int
+    private let typecheck: Bool
 
     public init() {
         executable = URL(fileURLWithPath: "/usr/bin/xcrun")
         timeout = .seconds(15)
         maxInputBytes = 1_048_576
+        typecheck = false
     }
 
-    init(executable: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), timeout: Duration = .seconds(15), maxInputBytes: Int = 1_048_576) {
+    init(executable: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), timeout: Duration = .seconds(15), maxInputBytes: Int = 1_048_576, typecheck: Bool = false) {
         self.executable = executable
         self.timeout = timeout
         self.maxInputBytes = maxInputBytes
+        self.typecheck = typecheck
     }
 
     public func validate(_ candidate: RefactorCandidate) async throws -> SyntaxValidationResult {
@@ -62,10 +65,22 @@ public actor SwiftSyntaxValidator {
         }
         guard URL(fileURLWithPath: candidate.replacement.relativePath).pathExtension.lowercased() == "swift" else { return result(.unsupported) }
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { return result(.unavailable) }
+        var sdkArguments: [String] = []
         do {
             let probe = try await OwnedProcessRunner.run(executable: executable, arguments: ["swiftc", "--version"],
-                directory: FileManager.default.temporaryDirectory, maxOutputBytes: 65_536, timeout: timeout)
+                directory: FileManager.default.temporaryDirectory,
+                environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], maxOutputBytes: 65_536, timeout: timeout)
             guard probe.exitCode == 0 else { return result(.unavailable) }
+            if typecheck {
+                let sdk = try await OwnedProcessRunner.run(executable: executable,
+                    arguments: ["--sdk", "macosx", "--show-sdk-path"], directory: FileManager.default.temporaryDirectory,
+                    environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], maxOutputBytes: 16_384, timeout: timeout)
+                guard sdk.exitCode == 0,
+                      let path = String(data: sdk.output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      path.hasPrefix("/"), !path.contains("\n"),
+                      FileManager.default.fileExists(atPath: path) else { return result(.unavailable) }
+                sdkArguments = ["-sdk", path]
+            }
         } catch is CancellationError { throw CancellationError() }
         catch OwnedProcessError.timedOut { return result(.timedOut) }
         catch { return result(.unavailable) }
@@ -81,7 +96,9 @@ public actor SwiftSyntaxValidator {
         // Do not inherit plugin/search-path/compiler-injection environment overrides.
         do {
             let process = try await OwnedProcessRunner.run(executable: executable,
-                arguments: ["swiftc", "-frontend", "-parse", source.path], directory: directory,
+                arguments: typecheck
+                    ? ["swiftc", "-frontend", "-typecheck"] + sdkArguments + ["-module-cache-path", directory.appendingPathComponent("ModuleCache").path, source.path]
+                    : ["swiftc", "-frontend", "-parse", source.path], directory: directory,
                 environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path, "TMPDIR": directory.path],
                 maxOutputBytes: 65_536, timeout: timeout)
             try Task.checkCancellation()
