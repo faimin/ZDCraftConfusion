@@ -42,12 +42,7 @@ struct WorkbenchView: View {
                 }
                 Divider()
                 DisclosureGroup("任务日志（最近 200 条）") {
-                    ScrollView {
-                        Text(model.logs.joined(separator: "\n"))
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }.frame(height: 100)
+                    WorkbenchLogView(model: model)
                 }.padding()
             }
             .navigationTitle((selection ?? .project).title)

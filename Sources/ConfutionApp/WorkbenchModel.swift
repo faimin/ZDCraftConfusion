@@ -5,7 +5,10 @@ import ConfutionCore
 @MainActor @Observable final class WorkbenchModel {
     let session = WorkbenchSession()
     var project: URL?
-    var logs: [String] = ["基础工作台已就绪。业务工具尚未实现；不会发送源码。"]
+    var logs = WorkbenchLog()
+    var logLevel: WorkbenchLogLevel?
+    var logQuery = ""
+    var filteredLogs: [WorkbenchLogEntry] { logs.filtered(level: logLevel, query: logQuery) }
     var lastJob: JobRecord?
     var history: [JobRecord] = []
     var transactions: [UUID] = []
@@ -21,6 +24,7 @@ import ConfutionCore
         let base = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")
         jobs = JobStore(directory: base.appendingPathComponent("jobs"))
         changes = ChangeStore(storageDirectory: base.appendingPathComponent("transactions"))
+        logs.append(.ready)
     }
 
     func scan(_ root: URL) async {
@@ -38,8 +42,8 @@ import ConfutionCore
             try await jobs.save(job)
             if lastJob?.id == job.id { lastJob = job }
             history = try await jobs.history()
-            log("扫描\(job.status == .succeeded ? "完成" : "结束")：\(root.lastPathComponent)")
-        } catch { errorMessage = error.localizedDescription }
+            logs.append(job.status == .succeeded ? .scanSucceeded : (job.status == .cancelled ? .scanCancelled : .scanFailed))
+        } catch { logs.append(.scanFailed); errorMessage = error.localizedDescription }
     }
 
     func refreshRecovery() async {
@@ -49,7 +53,7 @@ import ConfutionCore
             if lastJob == nil { lastJob = history.first }
             let diagnostics = await changes.recoveryDiagnostics
             let jobDiagnostics = await jobs.diagnostics
-            if !(diagnostics + jobDiagnostics).isEmpty { errorMessage = "部分记录无法读取：\n" + (diagnostics + jobDiagnostics).joined(separator: "\n") }
+            if !(diagnostics + jobDiagnostics).isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分记录无法读取：\n" + (diagnostics + jobDiagnostics).joined(separator: "\n") }
         }
         catch { errorMessage = error.localizedDescription }
     }
@@ -62,15 +66,12 @@ import ConfutionCore
     func restore(_ summary: TransactionSummary) async {
         do {
             try await changes.restore(transactionID: summary.id)
-            log("已恢复事务 \(summary.id)")
+            logs.append(.restored)
             await refreshRecovery()
-        } catch { errorMessage = error.localizedDescription }
+        } catch { logs.append(.restoreFailed); errorMessage = error.localizedDescription }
     }
 
-    func log(_ text: String) {
-        logs.append(text)
-        if logs.count > 200 { logs.removeFirst(logs.count - 200) }
-    }
+    func exportFilteredLogs() throws -> Data { try logs.export(level: logLevel, query: logQuery) }
 
     func importScanSettings() {
         guard !session.isScanning else { return }
