@@ -186,7 +186,7 @@ import ConfutionCore
                 let backend = RetryingModelBackend(backend: ScheduledModelBackend(
                     backend: HTTPModelBackend(provider: approval.provider, credential: credential),
                     providerID: approval.provider.id, policy: approval.provider.schedulingPolicy))
-                let result = try await gate.confirm(id: approval.id, backend: backend)
+                let result = try await gate.confirm(id: approval.id, backend: backend, beforeRequest: sourceContextCheck)
                 try Task.checkCancellation()
                 guard token == current else { return }
                 candidates = result.candidates
@@ -267,7 +267,7 @@ import ConfutionCore
                     throw ProviderError.invalidConfiguration
                 }
                 try sourceContextCheck?()
-                let result = try await localGate.confirm(id: approval.id)
+                let result = try await localGate.confirm(id: approval.id, beforeRequest: sourceContextCheck)
                 try Task.checkCancellation()
                 guard token == current else { return }
                 candidates = result.candidates

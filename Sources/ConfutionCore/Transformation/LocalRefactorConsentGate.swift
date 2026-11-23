@@ -60,7 +60,7 @@ public actor LocalRefactorConsentGate {
 
     public func discard(id: UUID) { if pending?.0.id == id { pending = nil; preparation = UUID() } }
 
-    public func confirm(id: UUID) async throws -> RefactorResult {
+    public func confirm(id: UUID, beforeRequest: (@Sendable () throws -> Void)? = nil) async throws -> RefactorResult {
         try Task.checkCancellation()
         guard let (approval, modelIdentity, runtimeIdentity) = pending, approval.id == id else { throw ProviderError.invalidConfiguration }
         pending = nil
@@ -88,7 +88,7 @@ public actor LocalRefactorConsentGate {
         let store = checkpointStore
         let id = checkpointID
         let result = try await RefactorCoordinator().generate(snapshot: approval.snapshot, paths: approval.paths, backend: backend,
-            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), onCandidate: { candidate in
+            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), beforeRequest: beforeRequest, onCandidate: { candidate in
                 if let id, let store { try await store.record(candidate, id: id) }
             })
         return RefactorResult(candidates: approval.restoredCandidates + result.candidates, failures: result.failures, checkpointID: checkpointID)

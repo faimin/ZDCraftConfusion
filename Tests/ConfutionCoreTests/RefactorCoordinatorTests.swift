@@ -22,6 +22,22 @@ private actor SyntheticBackend: ModelBackend {
 }
 
 struct RefactorCoordinatorTests {
+    @Test func projectContextIsCheckedBeforeEveryFileAndMutationStopsLaterSends() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        for name in ["A.swift", "B.swift"] { try directory.write(name, "original") }
+        let marker = try directory.write("pubspec.yaml", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url)
+        let backend = SyntheticBackend()
+        await #expect(throws: FlutterProjectError.self) {
+            try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift", "B.swift"], backend: backend,
+                provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"),
+                beforeRequest: {
+                    guard try String(contentsOf: marker, encoding: .utf8) == "original" else { throw FlutterProjectError.invalidManifest }
+                }, onCandidate: { _ in try Data("changed".utf8).write(to: marker) })
+        }
+        #expect(await backend.calls == 1)
+    }
     @Test func failureClassificationCoversLocalProtocolAndConfigurationErrors() {
         let cases: [(any Error, RefactorFailureKind)] = [
             (ProviderError.missingCredential, .authentication), (ProviderError.invalidConfiguration, .configuration),

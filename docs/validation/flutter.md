@@ -23,6 +23,11 @@
 ## Remaining
 General YAML parser/profile expansion, analyzer/Flutter checks in explicitly authorized isolated project copies, project build/behavior fixtures, cross-file symbol handling, robust per-file manifest binding and GUI acceptance. Manual parse-gated Dart application is not semantic validation. This is not completed Flutter parity or full-app completion.
 
+## Queue context update
+- Both remote and GGUF consent gates now forward an optional immutable context check to the coordinator. It executes before every attempted file; failure is fatal and stops later sends, never swallowed into ordinary per-file errors. App supplies the inspected Flutter manifest hash check.
+- Regression changes manifest after first candidate and verifies second request never reaches synthetic backend (RED→GREEN). Full **197 Core + 16 App = 213 passed**, release packaged.
+- This is per-file preflight before source read, not a lock across a network wait/retry or a persistent Flutter binding in saved checkpoint metadata. A resumed context still requires current inspection/confirmation; queued retries may outlive a later manifest edit. Stronger dispatch-time checks remain open.
+
 ## Isolated standalone analysis update
 - Separate explicit Dart analysis action invokes selected trusted runtime with `analyze --fatal-infos -- <private-copy>`, own minimal pubspec and analyzer options, no project search paths/config/plugins. Lexically rejects import/export/part/augment/Unicode escape substrings, including comments/strings, to avoid external dependencies. This conservative profile is not Flutter project analysis.
 - Result binds candidate SHA-256 and is separate from syntax/apply approval. Same 1 MiB/64 KiB/30s runner limits, cancellation and private temporary directory cleanup. Runtime trust and lack of OS network sandbox remain explicit.

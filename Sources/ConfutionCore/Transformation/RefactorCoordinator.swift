@@ -20,7 +20,8 @@ public actor RefactorCoordinator {
     public func generate(snapshot: ProjectSnapshot, paths: [String], backend: any ModelBackend,
                          provenance: CandidateProvenance, maxFileBytes: Int = 1_048_576,
                           maxOutputBytes: Int = 1_048_576, maxTotalCandidateBytes: Int = 33_554_432,
-                          onCandidate: (@Sendable (RefactorCandidate) async throws -> Void)? = nil) async throws -> RefactorResult {
+                           beforeRequest: (@Sendable () throws -> Void)? = nil,
+                           onCandidate: (@Sendable (RefactorCandidate) async throws -> Void)? = nil) async throws -> RefactorResult {
         guard paths.count <= 20_000, Set(paths).count == paths.count,
               maxFileBytes > 0, maxFileBytes < Int.max, maxOutputBytes > 0, maxTotalCandidateBytes > 0 else { throw ProviderError.invalidConfiguration }
         var candidates: [RefactorCandidate] = []
@@ -40,6 +41,8 @@ public actor RefactorCoordinator {
                 failures.append(.init(relativePath: path, reason: RefactorFailureKind.aggregateLimit.message, kind: .aggregateLimit))
                 continue
             }
+            // Context failure is fatal, not an ordinary per-file model error.
+            try beforeRequest?()
             do {
                 guard let file = files[path] else { throw RefactorFailureKind.invalidSource }
                 guard file.byteCount <= maxFileBytes else { throw RefactorFailureKind.inputLimit }

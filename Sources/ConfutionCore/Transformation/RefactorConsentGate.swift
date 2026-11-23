@@ -50,7 +50,7 @@ public actor RefactorConsentGate {
         if pending?.id == id { pending = nil }
     }
 
-    public func confirm(id: UUID, backend: any ModelBackend) async throws -> RefactorResult {
+    public func confirm(id: UUID, backend: any ModelBackend, beforeRequest: (@Sendable () throws -> Void)? = nil) async throws -> RefactorResult {
         try Task.checkCancellation()
         guard let consent = pending, consent.id == id else { throw ProviderError.invalidConfiguration }
         pending = nil
@@ -77,7 +77,7 @@ public actor RefactorConsentGate {
         let retained = consent.restoredCandidates.reduce(0) { $0 + $1.replacement.replacement.count }
         guard retained < 33_554_432 || consent.paths.isEmpty else { throw CandidateError.outputLimit }
         var result = try await RefactorCoordinator().generate(snapshot: consent.snapshot, paths: consent.paths, backend: backend,
-            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), onCandidate: { candidate in
+            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), beforeRequest: beforeRequest, onCandidate: { candidate in
                 if let id, let store { try await store.record(candidate, id: id) }
             })
         result = RefactorResult(candidates: consent.restoredCandidates + result.candidates, failures: result.failures, checkpointID: checkpointID)
