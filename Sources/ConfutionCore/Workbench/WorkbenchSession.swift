@@ -13,7 +13,7 @@ import Observation
         self.scanner = scanner
     }
 
-    @discardableResult public func scan(root: URL) async -> JobStatus {
+    @discardableResult public func scan(root: URL, options: ScanOptions = .init()) async -> JobStatus {
         cancel()
         let id = UUID()
         generationID = id
@@ -21,7 +21,10 @@ import Observation
         errorMessage = nil
         isScanning = true
         let scanner = scanner
-        let operation = Task { try await scanner.scan(root: root, options: .init()) }
+        let operation = Task {
+            try ScanSettings(options: options).validate()
+            return try await scanner.scan(root: root, options: options)
+        }
         self.operation = operation
         do {
             let result = try await operation.value

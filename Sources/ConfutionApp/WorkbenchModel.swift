@@ -11,6 +11,9 @@ import ConfutionCore
     var transactions: [UUID] = []
     var errorMessage: String?
     var recoverySelection: TransactionSummary?
+    var scanOptions = ScanOptions()
+    var scanSettingsJSON = ""
+    var scanSettingsStatus = "设置只影响下一次显式扫描；不会自动扫描或发送源码。"
     private let jobs: JobStore
     let changes: ChangeStore
 
@@ -21,6 +24,8 @@ import ConfutionCore
     }
 
     func scan(_ root: URL) async {
+        // Freeze the explicitly requested scope before job persistence suspends.
+        let requestedOptions = scanOptions
         project = root
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
@@ -28,7 +33,7 @@ import ConfutionCore
         do {
             try await jobs.save(job)
             lastJob = job
-            job.status = await session.scan(root: root)
+            job.status = await session.scan(root: root, options: requestedOptions)
             job.updatedAt = Date()
             try await jobs.save(job)
             if lastJob?.id == job.id { lastJob = job }
@@ -65,5 +70,21 @@ import ConfutionCore
     func log(_ text: String) {
         logs.append(text)
         if logs.count > 200 { logs.removeFirst(logs.count - 200) }
+    }
+
+    func importScanSettings() {
+        guard !session.isScanning else { return }
+        do {
+            let settings = try ScanSettings.importData(Data(scanSettingsJSON.utf8))
+            scanOptions = settings.options
+            scanSettingsStatus = "已导入扫描设置；现有快照未改变，请显式重新扫描。"
+        } catch { scanSettingsStatus = "导入失败：格式、版本或限额无效；原设置未改变。" }
+    }
+
+    func exportScanSettings() {
+        do {
+            scanSettingsJSON = String(decoding: try ScanSettings(options: scanOptions).exportData(), as: UTF8.self)
+            scanSettingsStatus = "已生成版本化 JSON；可复制保存。不包含路径、凭据、源码或发送授权。"
+        } catch { scanSettingsStatus = "导出失败：请检查扫描设置。" }
     }
 }

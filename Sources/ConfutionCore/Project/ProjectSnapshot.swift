@@ -20,7 +20,7 @@ public struct ProjectSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-public struct ScanOptions: Sendable {
+public struct ScanOptions: Codable, Sendable, Equatable {
     public var extensions: Set<String> = ["swift", "m", "mm", "h", "dart"]
     public var excludedDirectoryNames: Set<String> = [".git", "Pods", "build", "DerivedData"]
     public var maxFiles = 20_000

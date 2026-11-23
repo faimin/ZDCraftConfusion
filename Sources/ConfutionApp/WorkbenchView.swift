@@ -97,6 +97,23 @@ struct WorkbenchView: View {
 
     private var projectPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
+            DisclosureGroup("扫描设置与 JSON 导入/导出") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("扩展名与排除目录名可在 JSON 中编辑；目录名按每层精确匹配。删除默认排除项会扩大扫描范围，但仍不跟随符号链接。导入不会替换已有快照。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $model.scanSettingsJSON)
+                        .font(.system(.caption, design: .monospaced)).frame(height: 130)
+                        .accessibilityLabel("版本化扫描设置 JSON")
+                    HStack {
+                        Button("生成 JSON 供复制") { model.exportScanSettings() }
+                        Button("导入上方 JSON") { model.importScanSettings() }
+                        if let root = model.project {
+                            Button("按当前设置重新扫描") { Task { await model.scan(root) } }
+                        }
+                    }
+                    Text(model.scanSettingsStatus).font(.caption).textSelection(.enabled)
+                }.disabled(model.session.isScanning)
+            }
             if model.session.isScanning {
                 ProgressView("正在扫描…").padding()
             } else if let snapshot = model.session.snapshot {
