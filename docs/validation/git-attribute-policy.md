@@ -1,0 +1,7 @@
+# Index conversion metadata without filter execution
+
+`GitIndexReader.attributes` invokes bounded NUL-delimited `check-attr --cached` for filter/working-tree-encoding/eol using existing no-fetch, no-hooks, sanitized environment. Global/system attributes are disabled; repository `info/attributes` can override indexed .gitattributes and this is explicitly disclosed. No clean/smudge/process/textconv/filter code is run. Output triplets require the exact requested path and expected unique attribute names.
+
+Native index preview shows metadata separately from raw object bytes and warns on active conversion attributes. Failure to query metadata does not imply no filters; metadata is absent rather than a fabricated clean result. Historical source-tree attributes are not inferred from current index metadata. Query/blob are separate read operations, not an atomic index snapshot.
+
+Tests observed missing-API RED then GREEN with staged/worktree attribute disagreement, nested root, explicit unset/unspecified values and executable filter sentinel remaining absent. Full `rtk proxy swift test` passed 233 Core +22 App =255 tests. Later job-storage regressions were not part of that run. Updated `rtk proxy bash scripts/build-app.sh` passed, Info.plist valid, local ad-hoc signature (not notarized). This closes bounded index attribute reporting only, not execution/conversion support, historical attributes or LFS resource resolution.

@@ -7,6 +7,7 @@ struct GitIndexPreviewView: View {
     let entries: [GitStatusEntry]
     @State private var selectedPath: String?
     @State private var content: String?
+    @State private var attributes: GitIndexAttributes?
     @State private var status = "选择已暂存路径读取原始 blob；不发送、不应用，不执行 Git 过滤器。"
 
     var body: some View {
@@ -18,6 +19,14 @@ struct GitIndexPreviewView: View {
                 }
             }
             Text(status).font(.caption).foregroundStyle(.secondary)
+            if let attributes {
+                Text("索引属性：filter=\(attributes.filter) · working-tree-encoding=\(attributes.workingTreeEncoding) · eol=\(attributes.endOfLine)")
+                    .font(.caption).textSelection(.enabled)
+                Text(attributes.requiresConversionReview
+                    ? "存在转换属性：下方仍为原始对象字节，不执行过滤器/编码/换行转换。属性查询含仓库 info/attributes 覆盖，不是提交历史属性。"
+                    : "未发现活动转换属性；仍仅预览原始对象，不保证与工作区字节相同。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let content {
                 ScrollView([.horizontal, .vertical]) {
                     Text(content).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -29,13 +38,16 @@ struct GitIndexPreviewView: View {
         }
         .task(id: selectedPath) {
             content = nil
+            attributes = nil
             guard let path = selectedPath else { return }
             let access = root.startAccessingSecurityScopedResource()
             defer { if access { root.stopAccessingSecurityScopedResource() } }
             do {
                 let blob = try await GitIndexReader().read(projectRoot: root, relativePath: path)
+                let metadata = try? await GitIndexReader().attributes(projectRoot: root, relativePath: path)
                 try Task.checkCancellation()
                 guard selectedPath == path else { return }
+                attributes = metadata
                 guard GitLFSPointer.inspect(blob.data) == .notPointer else {
                     status = "LFS 指针（或不支持的指针格式）：不是实际源码，未读取资源、未发送。"
                     return

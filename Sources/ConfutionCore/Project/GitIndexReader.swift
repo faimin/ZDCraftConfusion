@@ -6,10 +6,41 @@ public struct GitIndexBlob: Sendable {
     public let data: Data
 }
 
+public struct GitIndexAttributes: Sendable {
+    public let filter: String
+    public let workingTreeEncoding: String
+    public let endOfLine: String
+    public var requiresConversionReview: Bool {
+        [filter, workingTreeEncoding, endOfLine].contains { !["unspecified", "unset"].contains($0) }
+    }
+}
+
 /// Reads a stage-zero blob, not working-tree bytes. No filters, textconv,
 /// smudge, checkout, remote fetch or index mutation. Not a changed-path query.
 public actor GitIndexReader {
     public init() {}
+
+    /// Index .gitattributes plus Git's repository-local attribute overrides.
+    /// Reports conversion metadata only; never invokes a filter driver.
+    public func attributes(projectRoot: URL, relativePath: String) async throws -> GitIndexAttributes {
+        try Task.checkCancellation()
+        guard !relativePath.hasPrefix("/"), !relativePath.contains("\0"), relativePath.utf8.count <= 4096,
+              relativePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw GitStatusError.malformed }
+        let output = try await run(["-c", "core.attributesFile=/dev/null", "check-attr", "--cached", "-z", "filter", "working-tree-encoding", "eol", "--", relativePath],
+            root: projectRoot.standardizedFileURL.resolvingSymlinksInPath(), limit: 32_768)
+        let fields = output.split(separator: 0, omittingEmptySubsequences: false)
+        guard fields.count == 10, fields.last?.isEmpty == true else { throw GitStatusError.malformed }
+        var values: [String: String] = [:]
+        for offset in stride(from: 0, to: 9, by: 3) {
+            guard String(data: fields[offset], encoding: .utf8) == relativePath,
+                  let attribute = String(data: fields[offset + 1], encoding: .utf8),
+                  ["filter", "working-tree-encoding", "eol"].contains(attribute), values[attribute] == nil,
+                  let value = String(data: fields[offset + 2], encoding: .utf8), !value.isEmpty else { throw GitStatusError.malformed }
+            values[attribute] = value
+        }
+        guard let filter = values["filter"], let encoding = values["working-tree-encoding"], let eol = values["eol"] else { throw GitStatusError.malformed }
+        return .init(filter: filter, workingTreeEncoding: encoding, endOfLine: eol)
+    }
 
     public func read(projectRoot: URL, relativePath: String, maxBytes: Int = 1_048_576) async throws -> GitIndexBlob {
         try Task.checkCancellation()
