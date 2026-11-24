@@ -112,6 +112,22 @@ struct RefactorPanelView: View {
                  if model.isValidatingSyntax { ProgressView("检查候选…"); Button("取消检查") { model.reset() } }
             }
              Text(model.status).font(.callout).textSelection(.enabled)
+             Button("检查 Swift 扫描范围的跨文件类型") { Task { await model.validateSwiftScope(snapshot) } }
+                 .disabled(model.busy || model.isApplying || model.isValidatingSyntax || model.candidates.isEmpty)
+             Text("检查整个当前扫描范围并叠加全部候选，最多 200 个 Swift 文件、合计 16 MiB。仅独立标准库模块，不加载项目配置；import、宏、属性等保守拒绝。不是工程构建或行为验证，不替代语法检查或应用确认。")
+                 .font(.caption).foregroundStyle(.secondary)
+             if let result = model.scopeValidation {
+                 DisclosureGroup("Swift 范围类型：\(result.status.rawValue) · \(result.files.count) 文件") {
+                     ScrollView {
+                         LazyVStack(alignment: .leading) {
+                             ForEach(result.files, id: \.relativePath) { file in
+                                 Text("\(file.relativePath) · \(file.effectiveSHA256.prefix(16))")
+                                     .font(.caption.monospaced()).textSelection(.enabled)
+                             }
+                         }
+                     }.frame(maxHeight: 120)
+                 }
+             }
              if snapshot.files.contains(where: { $0.relativePath.hasSuffix(".dart") }) {
                  Text("独立 Dart 分析仅支持自包含源码，含依赖指令、ignore 或 @dart 标记保守拒绝（包括注释和字符串）。使用私有配置，不加载项目 analyzer 插件；不是 Flutter 工程验证。取消/超时只回收直接 CLI；SDK 分析子进程可能短暂继续，没有硬内存预算。")
                      .font(.caption).foregroundStyle(.secondary)

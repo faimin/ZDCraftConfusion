@@ -1,6 +1,6 @@
 import Foundation
 
-private actor SyntaxProcessPermit {
+actor SyntaxProcessPermit {
     static let shared = SyntaxProcessPermit()
     private var active = false
     private var waiters: [(UUID, CheckedContinuation<Void, Error>)] = []

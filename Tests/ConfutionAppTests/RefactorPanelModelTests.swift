@@ -4,6 +4,33 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func scopeValidationIsSeparateEvidenceAndResetClearsIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("struct A {}\n".utf8).write(to: root.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: root, options: .init())
+        let candidate = try RefactorCandidate.extract(output: "import Foundation\nstruct B {}\n", relativePath: "A.swift",
+            originalSHA256: snapshot.files[0].sha256, provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        let model = RefactorPanelModel()
+        await model.validateSwiftScope(snapshot)
+        #expect(model.scopeValidation == nil)
+        model.candidates = [candidate]
+        await model.validateSwiftScope(snapshot)
+        #expect(model.scopeValidation?.status == .unsupported)
+        #expect(model.scopeValidation?.files.count == 1)
+        #expect(model.syntaxResults.isEmpty)
+        #expect(model.batchApplicationApproval == nil)
+        model.syntaxResults["A.swift"] = .init(replacementSHA256: FileDigest.sha256(candidate.replacement.replacement), status: .passed)
+        await model.prepareBatchApplication(root: root)
+        let approval = try #require(model.batchApplicationApproval)
+        try Data("external".utf8).write(to: root.appendingPathComponent("A.swift"))
+        await model.confirmBatchApplication(approval, acknowledgesRisk: true)
+        #expect(model.lastAppliedTransaction == nil)
+        #expect(model.scopeValidation == nil)
+        model.reset()
+        #expect(model.scopeValidation == nil)
+    }
     @Test func batchApplicationRequiresAcknowledgementAndResetInvalidatesReview() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

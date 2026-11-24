@@ -16,6 +16,9 @@ import ConfutionCore
     var preview: ChangePreview?
     var syntaxResults: [String: SyntaxValidationResult] = [:]
     var typecheckResults: [String: SwiftTypecheckResult] = [:]
+    var scopeValidation: SwiftScopeValidationResult?
+    private var scopeOperation: Task<SwiftScopeValidationResult, Error>?
+    private let scopeValidator = SwiftScopeValidator()
     var dartAnalysisResults: [String: DartAnalysisResult] = [:]
     private var dartAnalysisOperation: Task<DartAnalysisResult, Error>?
     var isValidatingSyntax = false
@@ -166,6 +169,7 @@ import ConfutionCore
         busy = true
         candidates = []; failures = []; preview = nil
         syntaxResults = [:]; typecheckResults = [:]; dartAnalysisResults = [:]
+        scopeValidation = nil
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -235,6 +239,7 @@ import ConfutionCore
         token = UUID()
         operation?.cancel(); operation = nil
         syntaxOperation?.cancel(); syntaxOperation = nil
+        scopeOperation?.cancel(); scopeOperation = nil; scopeValidation = nil
         typecheckOperation?.cancel(); typecheckOperation = nil
         dartAnalysisOperation?.cancel(); dartAnalysisOperation = nil; dartAnalysisResults = [:]
         typecheckResults = [:]
@@ -251,6 +256,7 @@ import ConfutionCore
         localConsent = nil
         busy = true
         candidates = []; failures = []; preview = nil; syntaxResults = [:]; typecheckResults = [:]; dartAnalysisResults = [:]
+        scopeValidation = nil
         let current = UUID()
         token = current
         previewRequest = UUID()
@@ -324,6 +330,25 @@ import ConfutionCore
         }
     }
 
+    func validateSwiftScope(_ snapshot: ProjectSnapshot) async {
+        guard !busy, !isApplying, !isValidatingSyntax, !candidates.isEmpty else { return }
+        let current = token
+        scopeValidation = nil
+        isValidatingSyntax = true
+        let items = candidates
+        let task = Task {
+            try sourceContextCheck?()
+            return try await scopeValidator.validate(snapshot: snapshot, candidates: items)
+        }
+        scopeOperation = task
+        defer { if token == current { isValidatingSyntax = false; scopeOperation = nil } }
+        do {
+            let result = try await task.value
+            guard token == current else { return }
+            scopeValidation = result
+        } catch { if token == current { status = "Swift 范围类型检查已停止：范围不支持、文件变化或检查失败；不产生应用授权。" } }
+    }
+
     func analyzeDart(_ candidate: RefactorCandidate) async {
         guard !busy, !isApplying, !isValidatingSyntax, dartExecutablePath.hasPrefix("/"),
               candidates.contains(where: { $0.replacement.relativePath == candidate.replacement.relativePath && $0.replacement.replacement == candidate.replacement.replacement }) else { return }
@@ -382,6 +407,7 @@ import ConfutionCore
 
     func confirmBatchApplication(_ approval: BatchCandidateApplicationApproval, acknowledgesRisk: Bool) async {
         guard acknowledgesRisk, !busy, !isApplying, !isValidatingSyntax, batchApplicationApproval?.id == approval.id else { return }
+        scopeValidation = nil
         isApplying = true
         defer { isApplying = false; batchApplicationApproval = nil }
         let access = approval.root.startAccessingSecurityScopedResource()
@@ -390,6 +416,7 @@ import ConfutionCore
             try sourceContextCheck?()
             let transaction = try await application.confirmBatch(id: approval.id)
             lastAppliedTransaction = transaction
+            scopeValidation = nil
             let applied = Set(approval.previews.map(\.relativePath))
             candidates.removeAll { applied.contains($0.replacement.relativePath) }
             for path in applied { syntaxResults[path] = nil; typecheckResults[path] = nil; dartAnalysisResults[path] = nil }
@@ -400,6 +427,7 @@ import ConfutionCore
 
     func confirmApplication(_ approval: CandidateApplicationApproval, acknowledgesRisk: Bool) async {
         guard acknowledgesRisk, !busy, !isApplying, !isValidatingSyntax, applicationApproval?.id == approval.id else { return }
+        scopeValidation = nil
         isApplying = true
         defer { isApplying = false }
         let access = approval.root.startAccessingSecurityScopedResource()
@@ -408,6 +436,7 @@ import ConfutionCore
             try sourceContextCheck?()
             let transaction = try await application.confirm(id: approval.id)
             lastAppliedTransaction = transaction
+            scopeValidation = nil
             candidates.removeAll { $0.replacement.relativePath == approval.preview.relativePath }
             syntaxResults[approval.preview.relativePath] = nil
             typecheckResults[approval.preview.relativePath] = nil
