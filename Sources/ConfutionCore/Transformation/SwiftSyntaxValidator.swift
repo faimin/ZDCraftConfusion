@@ -32,7 +32,7 @@ public enum SyntaxValidationStatus: String, Sendable {
 }
 
 public struct SyntaxValidationResult: Sendable {
-    public enum Language: Sendable { case swift, dart }
+    public enum Language: Sendable { case swift, dart, objectiveC }
     public let replacementSHA256: String
     public let status: SyntaxValidationStatus
     public let language: Language
@@ -50,29 +50,32 @@ public actor SwiftSyntaxValidator {
     private let timeout: Duration
     private let maxInputBytes: Int
     private let typecheck: Bool
+    private let permit: SyntaxProcessPermit
 
     public init() {
         executable = URL(fileURLWithPath: "/usr/bin/xcrun")
         timeout = .seconds(15)
         maxInputBytes = 1_048_576
         typecheck = false
+        permit = .shared
     }
 
-    init(executable: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), timeout: Duration = .seconds(15), maxInputBytes: Int = 1_048_576, typecheck: Bool = false) {
+    init(executable: URL = URL(fileURLWithPath: "/usr/bin/xcrun"), timeout: Duration = .seconds(15), maxInputBytes: Int = 1_048_576, typecheck: Bool = false, permit: SyntaxProcessPermit = .shared) {
         self.executable = executable
         self.timeout = timeout
         self.maxInputBytes = maxInputBytes
         self.typecheck = typecheck
+        self.permit = permit
     }
 
     public func validate(_ candidate: RefactorCandidate) async throws -> SyntaxValidationResult {
-        try await SyntaxProcessPermit.shared.acquire()
+        try await permit.acquire()
         do {
             let value = try await performValidation(candidate)
-            await SyntaxProcessPermit.shared.release()
+            await permit.release()
             return value
         } catch {
-            await SyntaxProcessPermit.shared.release()
+            await permit.release()
             throw error
         }
     }

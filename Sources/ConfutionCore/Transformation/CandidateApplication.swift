@@ -45,6 +45,7 @@ public actor CandidateApplication {
         guard let validation, validation.status == .passed,
               (candidate.replacement.relativePath.hasSuffix(".swift") && validation.language == .swift)
                 || (candidate.replacement.relativePath.hasSuffix(".dart") && validation.language == .dart),
+              validation.language != .objectiveC,
               validation.replacementSHA256 == FileDigest.sha256(candidate.replacement.replacement) else {
             throw ProviderError.invalidConfiguration
         }
@@ -81,7 +82,8 @@ public actor CandidateApplication {
                   item.replacement.count <= 32 * 1_048_576 - retained,
                   let validation = validations[item.relativePath], validation.status == .passed,
                   (item.relativePath.hasSuffix(".swift") && validation.language == .swift)
-                    || (item.relativePath.hasSuffix(".dart") && validation.language == .dart),
+                    || (item.relativePath.hasSuffix(".dart") && validation.language == .dart)
+                    || (item.relativePath.hasSuffix(".m") && validation.language == .objectiveC),
                   validation.replacementSHA256 == FileDigest.sha256(item.replacement) else {
                 throw ProviderError.invalidConfiguration
             }

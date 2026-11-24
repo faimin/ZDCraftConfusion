@@ -51,13 +51,14 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: URL(fileURLWithPath: first[1]).deletingLastPathComponent().path))
         #expect(kill(Int32(first[0])!, 0) == -1)
         try FileManager.default.removeItem(at: marker)
-        let task = Task { try await SwiftSyntaxValidator(executable: executable).validate(item) }
+        let permit = SyntaxProcessPermit()
+        let task = Task { try await SwiftSyntaxValidator(executable: executable, permit: permit).validate(item) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(FileManager.default.fileExists(atPath: marker.path))
-        let queued = Task { try await SwiftSyntaxValidator(executable: executable).validate(item) }
+        let queued = Task { try await SwiftSyntaxValidator(executable: executable, permit: permit).validate(item) }
         queued.cancel()
         await #expect(throws: CancellationError.self) { _ = try await queued.value }
         task.cancel()
