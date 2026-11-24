@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import ConfutionCore
 
@@ -22,6 +23,20 @@ private actor SyntheticBackend: ModelBackend {
 }
 
 struct RefactorCoordinatorTests {
+    @Test func replacedFIFOIsRejectedBeforeBackendInvocation() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let file = try directory.write("A.swift", "original")
+        let snapshot = try await ProjectScanner().scan(root: directory.url)
+        try FileManager.default.removeItem(at: file)
+        #expect(mkfifo(file.path, 0o600) == 0)
+        let backend = SyntheticBackend()
+        let result = try await RefactorCoordinator().generate(snapshot: snapshot, paths: ["A.swift"], backend: backend,
+            provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        #expect(result.candidates.isEmpty)
+        #expect(result.failures.map(\.kind) == [.sourceUnreadable])
+        #expect(await backend.calls == 0)
+    }
     @Test func projectContextIsCheckedBeforeEveryFileAndMutationStopsLaterSends() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }
