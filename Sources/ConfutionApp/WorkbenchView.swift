@@ -68,7 +68,7 @@ struct WorkbenchView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("确认恢复原始文件").font(.title2)
                 Text(summary.root.path).textSelection(.enabled)
-                Text("以下文件将恢复为事务开始前的内容。若检测到外部修改，将停止而不覆盖。")
+                Text("以下文件将恢复为事务开始前的内容。若目录身份或文件内容变化，将停止而不覆盖。旧版未记录目录身份的事务只可查看，不能自动恢复。")
                 List(summary.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.recoverySelection = nil }
@@ -144,7 +144,7 @@ struct WorkbenchView: View {
                 Text("任务已保存到本机应用支持目录。").foregroundStyle(.secondary)
             }
             Text("未恢复事务：\(model.transactions.count)")
-            Text("本阶段不生成或应用演示变更。已有事务可查看文件范围并确认恢复；完整变更预览将在 AI 和语言工具接入后开放。")
+            Text("候选应用前需单独审阅和确认。已有事务可查看范围并恢复；旧版缺少目录身份的日志保留备份，但拒绝自动恢复。批量失败可能部分提交，请先检查事务。")
                 .foregroundStyle(.secondary)
             Button("刷新事务列表") { Task { await model.refreshRecovery() } }
             Text("持久任务历史").font(.headline)

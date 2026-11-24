@@ -20,6 +20,7 @@ import ConfutionCore
     private var dartAnalysisOperation: Task<DartAnalysisResult, Error>?
     var isValidatingSyntax = false
     var applicationApproval: CandidateApplicationApproval?
+    var batchApplicationApproval: BatchCandidateApplicationApproval?
     var isApplying = false
     var lastAppliedTransaction: UUID?
     var busy = false
@@ -359,7 +360,42 @@ import ConfutionCore
         applicationRequest = UUID()
         let id = applicationApproval?.id
         applicationApproval = nil
+        let batchID = batchApplicationApproval?.id
+        batchApplicationApproval = nil
         if let id { Task { await application.discard(id: id) } }
+        if let batchID { Task { await application.discard(id: batchID) } }
+    }
+
+    func prepareBatchApplication(root: URL) async {
+        guard !busy, !isApplying, !isValidatingSyntax, !candidates.isEmpty else { return }
+        discardApplication()
+        let current = token
+        let request = UUID()
+        applicationRequest = request
+        do {
+            try sourceContextCheck?()
+            let approval = try await application.prepareBatch(root: root, candidates: candidates, validations: syntaxResults)
+            guard token == current, applicationRequest == request else { await application.discard(id: approval.id); return }
+            batchApplicationApproval = approval
+        } catch { if token == current, applicationRequest == request { status = "批量审阅失败：每个候选均需匹配的语法通过结果，原文不可变化；最多 200 文件、合计 32 MiB。" } }
+    }
+
+    func confirmBatchApplication(_ approval: BatchCandidateApplicationApproval, acknowledgesRisk: Bool) async {
+        guard acknowledgesRisk, !busy, !isApplying, !isValidatingSyntax, batchApplicationApproval?.id == approval.id else { return }
+        isApplying = true
+        defer { isApplying = false; batchApplicationApproval = nil }
+        let access = approval.root.startAccessingSecurityScopedResource()
+        defer { if access { approval.root.stopAccessingSecurityScopedResource() } }
+        do {
+            try sourceContextCheck?()
+            let transaction = try await application.confirmBatch(id: approval.id)
+            lastAppliedTransaction = transaction
+            let applied = Set(approval.previews.map(\.relativePath))
+            candidates.removeAll { applied.contains($0.replacement.relativePath) }
+            for path in applied { syntaxResults[path] = nil; typecheckResults[path] = nil; dartAnalysisResults[path] = nil }
+            preview = nil
+            status = "已备份并应用 \(applied.count) 个文件，事务 \(transaction)。工程构建/行为未验证；可在任务与恢复中恢复。"
+        } catch { status = "批量应用停止：可能已有部分文件提交，请在任务与恢复中检查并恢复；不会强制覆盖外部修改。" }
     }
 
     func confirmApplication(_ approval: CandidateApplicationApproval, acknowledgesRisk: Bool) async {

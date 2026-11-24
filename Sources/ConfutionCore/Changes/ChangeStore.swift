@@ -35,6 +35,7 @@ public actor ChangeStore {
         }
         try checkRoot()
         let root = changeSet.projectRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let identity = try rootIdentity(root)
         var seen: Set<String> = []
         var originals: [Data] = []
         for item in changeSet.replacements {
@@ -52,7 +53,7 @@ public actor ChangeStore {
         let transaction = directory.appendingPathComponent(id.uuidString)
         try privateDirectory(directory)
         try privateDirectory(transaction)
-        var journal = ChangeJournal(transactionID: id, root: root, entries: [])
+        var journal = ChangeJournal(transactionID: id, root: root, rootIdentity: identity, entries: [])
         for (index, item) in changeSet.replacements.enumerated() {
             let backupName = "\(index).backup"
             try privateWrite(originals[index], to: transaction.appendingPathComponent(backupName))
@@ -98,8 +99,16 @@ public actor ChangeStore {
 
     public func restore(transactionID: UUID) async throws {
         var journal = try load(transactionID)
+        func checkRoot() throws {
+            guard let identity = journal.rootIdentity, try rootIdentity(journal.root) == identity else {
+                throw ChangeError.invalidPath(journal.root.path)
+            }
+        }
+        try checkRoot()
         // Preflight every file and backup before changing any file.
         for entry in journal.entries {
+            try Task.checkCancellation()
+            try checkRoot()
             let file = try ChangeValidator.file(root: journal.root, relativePath: entry.relativePath)
             let digest = FileDigest.sha256(try Data(contentsOf: file))
             guard digest == entry.originalSHA256 || digest == entry.appliedSHA256 else { throw ChangeError.conflict(entry.relativePath) }
@@ -109,11 +118,13 @@ public actor ChangeStore {
         for index in journal.entries.indices {
             try Task.checkCancellation()
             try beforeCommit(index)
+            try checkRoot()
             let entry = journal.entries[index]
             let file = try ChangeValidator.file(root: journal.root, relativePath: entry.relativePath)
             let digest = FileDigest.sha256(try Data(contentsOf: file))
             guard digest == entry.originalSHA256 || digest == entry.appliedSHA256 else { throw ChangeError.conflict(entry.relativePath) }
             if digest != entry.originalSHA256 {
+                try checkRoot()
                 try backupData(entry, id: transactionID).write(to: file, options: .atomic)
             }
             journal.entries[index].state = .restored
@@ -139,6 +150,15 @@ public actor ChangeStore {
         return try Data(contentsOf: directory.appendingPathComponent(id.uuidString).appendingPathComponent(entry.backupName))
     }
 
+    private func rootIdentity(_ root: URL) throws -> ChangeJournal.RootIdentity {
+        guard root.standardizedFileURL.resolvingSymlinksInPath() == root else { throw ChangeError.invalidPath(root.path) }
+        let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory,
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber else { throw ChangeError.invalidPath(root.path) }
+        return .init(device: device.uint64Value, inode: inode.uint64Value)
+    }
+
     private func save(_ journal: ChangeJournal) throws {
         try privateWrite(JSONEncoder().encode(journal), to: directory.appendingPathComponent(journal.transactionID.uuidString).appendingPathComponent("journal.json"))
     }
@@ -159,7 +179,8 @@ public actor ChangeStore {
     private func load(_ id: UUID) throws -> ChangeJournal {
         let data = try Data(contentsOf: directory.appendingPathComponent(id.uuidString).appendingPathComponent("journal.json"))
         let journal = try JSONDecoder().decode(ChangeJournal.self, from: data)
-        guard journal.schemaVersion == 1, journal.transactionID == id else { throw ChangeError.invalidJournal }
+        guard (1...2).contains(journal.schemaVersion), journal.transactionID == id,
+              journal.schemaVersion == 1 || journal.rootIdentity != nil else { throw ChangeError.invalidJournal }
         return journal
     }
 }

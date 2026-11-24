@@ -4,6 +4,43 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func batchApplicationRequiresAcknowledgementAndResetInvalidatesReview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChangeStore(storageDirectory: root.appendingPathComponent("backups"))
+        let model = RefactorPanelModel(changeStore: store)
+        var items: [RefactorCandidate] = []
+        for name in ["A", "B"] {
+            let original = "struct \(name) {}\n"
+            try Data(original.utf8).write(to: root.appendingPathComponent("\(name).swift"))
+            let item = try RefactorCandidate.extract(output: original + "// reviewed\n", relativePath: "\(name).swift",
+                originalSHA256: FileDigest.sha256(Data(original.utf8)),
+                provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+            items.append(item)
+            model.syntaxResults[item.replacement.relativePath] = .init(replacementSHA256: FileDigest.sha256(item.replacement.replacement), status: .passed)
+        }
+        model.candidates = items
+        await model.prepareBatchApplication(root: root)
+        let dismissed = try #require(model.batchApplicationApproval)
+        model.reset()
+        await model.confirmBatchApplication(dismissed, acknowledgesRisk: true)
+        #expect(model.lastAppliedTransaction == nil)
+        model.candidates = items
+        for item in items {
+            model.syntaxResults[item.replacement.relativePath] = .init(replacementSHA256: FileDigest.sha256(item.replacement.replacement), status: .passed)
+        }
+        await model.prepareBatchApplication(root: root)
+        let approval = try #require(model.batchApplicationApproval)
+        await model.confirmBatchApplication(approval, acknowledgesRisk: false)
+        #expect(model.lastAppliedTransaction == nil)
+        await model.confirmBatchApplication(approval, acknowledgesRisk: true)
+        let id = try #require(model.lastAppliedTransaction)
+        #expect(model.candidates.isEmpty)
+        for item in items { #expect(try Data(contentsOf: root.appendingPathComponent(item.replacement.relativePath)) == item.replacement.replacement) }
+        try await store.restore(transactionID: id)
+        for preview in approval.previews { #expect(try Data(contentsOf: root.appendingPathComponent(preview.relativePath)) == preview.original) }
+    }
     @Test func dartAnalysisIsSeparateAndResetClearsResult() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -11,6 +11,46 @@ func twoFileChange(root: URL) -> ChangeSet {
 }
 
 struct ChangeRecoveryTests {
+    @Test func legacyJournalRemainsInspectableButCannotAuthorizeUnboundRecovery() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let source = try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(changeSet(root: project.url))
+        let url = storage.url.appendingPathComponent("\(id)/journal.json")
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["schemaVersion"] = 1
+        json["rootIdentity"] = nil
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        #expect(try await store.transactionSummary(id: id).paths == ["A.swift"])
+        #expect(try await store.pendingTransactions() == [id])
+        await #expect(throws: (any Error).self) { try await store.restore(transactionID: id) }
+        #expect(try Data(contentsOf: source) == Data("changed".utf8))
+    }
+    @Test func reopenedRecoveryRejectsReplacementRootWithMatchingBytes() async throws {
+        let parent = try TestDirectory(), storage = try TestDirectory()
+        defer { parent.remove(); storage.remove() }
+        let root = parent.url.appendingPathComponent("project")
+        let moved = parent.url.appendingPathComponent("moved")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: root.appendingPathComponent("A.swift"))
+        let id = try await ChangeStore(storageDirectory: storage.url).apply(changeSet(root: root))
+        try FileManager.default.moveItem(at: root, to: moved)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let replacement = root.appendingPathComponent("A.swift")
+        try Data("changed".utf8).write(to: replacement)
+        let reopened = ChangeStore(storageDirectory: storage.url)
+        await #expect(throws: (any Error).self) { try await reopened.restore(transactionID: id) }
+        #expect(try Data(contentsOf: replacement) == Data("changed".utf8))
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: moved)
+        await #expect(throws: (any Error).self) { try await reopened.restore(transactionID: id) }
+        #expect(try Data(contentsOf: moved.appendingPathComponent("A.swift")) == Data("changed".utf8))
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.moveItem(at: moved, to: root)
+        try await reopened.restore(transactionID: id)
+        #expect(try Data(contentsOf: replacement) == Data("original".utf8))
+    }
     @Test func unavailableStorageDoesNotModifySource() async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }

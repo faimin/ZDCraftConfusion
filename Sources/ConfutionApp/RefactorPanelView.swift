@@ -104,6 +104,8 @@ struct RefactorPanelView: View {
             }
             HStack {
                 Text("已选 \(model.paths.count) 个文件")
+                Button("审阅全部候选应用…") { Task { await model.prepareBatchApplication(root: snapshot.root) } }
+                    .disabled(model.busy || model.isApplying || model.isValidatingSyntax || model.candidates.isEmpty)
                 Button("审阅发送范围…") { Task { await model.prepare(snapshot) } }
                     .disabled(model.busy || model.isValidatingSyntax || model.paths.isEmpty || (model.useLocalModel ? model.localModelID == nil : model.providerID == nil))
                 if model.busy { ProgressView().controlSize(.small); Button("取消生成") { model.reset() } }
@@ -171,6 +173,11 @@ struct RefactorPanelView: View {
             CandidateApplicationSheet(approval: approval, committing: model.isApplying,
                 cancel: { model.discardApplication() },
                 confirm: { Task { await model.confirmApplication(approval, acknowledgesRisk: true) } })
+        }
+        .sheet(item: $model.batchApplicationApproval, onDismiss: { model.discardApplication() }) { approval in
+            BatchCandidateApplicationSheet(approval: approval, committing: model.isApplying,
+                cancel: { model.discardApplication() },
+                confirm: { Task { await model.confirmBatchApplication(approval, acknowledgesRisk: true) } })
         }
         .sheet(item: $model.consent) { approval in
             VStack(alignment: .leading, spacing: 12) {

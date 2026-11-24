@@ -9,8 +9,13 @@ struct ChangeJournal: Codable {
         let backupName: String
         var state: State
     }
-    var schemaVersion = 1
+    struct RootIdentity: Codable, Equatable {
+        let device: UInt64
+        let inode: UInt64
+    }
+    var schemaVersion = 2
     let transactionID: UUID
     let root: URL
+    var rootIdentity: RootIdentity? = nil
     var entries: [Entry]
 }
