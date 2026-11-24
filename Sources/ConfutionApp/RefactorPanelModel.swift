@@ -5,6 +5,9 @@ import ConfutionCore
 @MainActor @Observable final class RefactorPanelModel {
     var providers: [ProviderConfiguration] = []
     var providerID: UUID?
+    var providerWeights: [UUID: Int] = [:]
+    var weightedConsent: WeightedSourceConsent?
+    private let weightedGate = WeightedRefactorConsentGate()
     var paths: Set<String> = []
     var consent: SourceTransmissionConsent?
     var localConsent: LocalSourceConsent?
@@ -163,6 +166,65 @@ import ConfutionCore
         } catch { if preparation == request { status = "请选择有效文件范围和服务配置。" } }
     }
 
+    func prepareWeighted(_ snapshot: ProjectSnapshot) async {
+        guard !busy, !isApplying, !isValidatingSyntax, !useLocalModel, checkpointDeletion == nil else { return }
+        guard !saveCheckpoint, resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = "多服务分配暂不支持检查点；请关闭保存并清空恢复 UUID。"; return
+        }
+        let request = UUID()
+        preparation = request
+        do {
+            let selected = providers.compactMap { provider -> WeightedProvider? in
+                guard let weight = providerWeights[provider.id], weight > 0 else { return nil }
+                return .init(provider: provider, weight: weight)
+            }
+            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected)
+            guard preparation == request else { await weightedGate.discard(id: item.id); return }
+            weightedConsent = item
+        } catch { if preparation == request { status = "请选择文件及有效的服务权重（1–100）；未发送源码。" } }
+    }
+
+    func discardWeighted() {
+        if let id = weightedConsent?.id { Task { await weightedGate.discard(id: id) } }
+        weightedConsent = nil
+        preparation = UUID()
+    }
+
+    func confirmWeighted(_ approval: WeightedSourceConsent) {
+        guard !busy, !isApplying, !isValidatingSyntax, weightedConsent?.id == approval.id else { return }
+        weightedConsent = nil
+        busy = true
+        candidates = []; failures = []; preview = nil
+        syntaxResults = [:]; typecheckResults = [:]; dartAnalysisResults = [:]; scopeValidation = nil
+        let current = UUID()
+        token = current; previewRequest = UUID()
+        status = "仅向已审阅的目标生成候选，不自动转发或写入项目。"
+        operation = Task {
+            let access = approval.snapshot.root.startAccessingSecurityScopedResource()
+            defer {
+                if access { approval.snapshot.root.stopAccessingSecurityScopedResource() }
+                if token == current { busy = false; operation = nil }
+            }
+            do {
+                let saved = try await ProviderStore(file: URL.applicationSupportDirectory.appending(path: "ConfutionNative/providers.json")).load()
+                guard approval.assignments.allSatisfy({ saved.contains($0.provider) }) else { throw ProviderError.invalidConfiguration }
+                var backends: [UUID: any ModelBackend] = [:]
+                for assignment in approval.assignments {
+                    let provider = assignment.provider
+                    let credential = try await KeychainCredentialStore().read(providerID: provider.id)
+                    try Task.checkCancellation()
+                    backends[provider.id] = RetryingModelBackend(backend: ScheduledModelBackend(
+                        backend: HTTPModelBackend(provider: provider, credential: credential), providerID: provider.id, policy: provider.schedulingPolicy))
+                }
+                let result = try await weightedGate.confirm(id: approval.id, backends: backends, beforeRequest: sourceContextCheck)
+                try Task.checkCancellation()
+                guard token == current else { return }
+                candidates = result.candidates; failures = result.failures
+                status = "候选 \(candidates.count) 个，失败 \(failures.count) 个；未跨目标重试、未保存检查点、未写入项目。"
+            } catch { if token == current { status = "多服务生成停止或失败；未写入项目。" } }
+        }
+    }
+
     func confirm(_ approval: SourceTransmissionConsent) {
         guard !busy, !isApplying, !isValidatingSyntax, consent?.id == approval.id else { return }
         consent = nil
@@ -226,6 +288,7 @@ import ConfutionCore
 
     func reset() {
         guard !isApplying else { return }
+        discardWeighted()
         if !isDeletingCheckpoint { checkpointDeletion = nil }
         checkpointInspection = UUID()
         checkpointSummary = nil

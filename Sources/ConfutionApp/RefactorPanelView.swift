@@ -32,7 +32,8 @@ struct RefactorPanelView: View {
                 Text("请选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(model.providers) { Text($0.name).tag(Optional($0.id)) }
              }.disabled(model.busy)
-            }
+             WeightedRoutingView(model: model, snapshot: snapshot)
+             }
             Toggle("保存逐文件检查点（生成代码以本地明文保存）", isOn: $model.saveCheckpoint).disabled(model.busy)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
