@@ -1,0 +1,94 @@
+import SwiftUI
+import ConfutionCore
+
+struct InjectionPanelView: View {
+    let snapshot: ProjectSnapshot
+    @State private var model: InjectionPanelModel
+    @State private var path = ""
+    @State private var seed = "42"
+    @State private var complexity = 2
+    @State private var percent = 100
+    @State private var excludedPrefix = ""
+    @State private var plannedPaths: [String] = []
+    @State private var acceptsRisk = false
+
+    init(snapshot: ProjectSnapshot, changeStore: ChangeStore) {
+        self.snapshot = snapshot
+        // Owned controller does not capture the changing snapshot; each action receives it.
+        _model = State(initialValue: InjectionPanelModel(changeStore: changeStore))
+    }
+
+    var body: some View {
+        @Bindable var review = model.review
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Swift 文件级注入").font(.title2)
+            Text("在文件末尾添加私有、未调用的声明；保留原始字节。当前不支持方法体/OC 注入或跨文件语义验证，不承诺防检测。重复标记保守拒绝。")
+                .font(.caption).foregroundStyle(.secondary)
+            Picker("Swift 文件", selection: $path) {
+                Text("请选择").tag("")
+                ForEach(snapshot.files.filter { $0.relativePath.hasSuffix(".swift") }) { file in
+                    Text(file.relativePath).tag(file.relativePath)
+                }
+            }
+            TextField("可复现 seed（UInt64）", text: $seed)
+            Stepper("复杂度：\(complexity) 个未调用函数", value: $complexity, in: 1...16)
+            Stepper("计划比例：\(percent)%（向上取整）", value: $percent, in: 0...100, step: 5)
+            TextField("排除路径前缀（可选，如 Generated/）", text: $excludedPrefix)
+            HStack {
+                Button("生成比例计划") {
+                    if let value = UInt64(seed) {
+                        plannedPaths = (try? SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath),
+                            percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix])) ?? []
+                    }
+                }.disabled(UInt64(seed) == nil || model.busy)
+                Menu("计划文件（\(plannedPaths.count)）") {
+                    ForEach(plannedPaths, id: \.self) { item in Button(item) { path = item } }
+                }.disabled(plannedPaths.isEmpty)
+            }
+            Text("比例计划只提供待审阅路径；仍需逐文件生成和显式应用，不会批量写入。").font(.caption)
+            HStack {
+                Button("生成并预览") {
+                    if let value = UInt64(seed) {
+                        Task { await model.generate(snapshot: snapshot, path: path, seed: value, complexity: complexity) }
+                    }
+                }.disabled(path.isEmpty || UInt64(seed) == nil || model.busy)
+                if model.busy { ProgressView(); Button("取消") { model.reset() } }
+            }
+            Text(model.status).font(.callout)
+            Text(review.status).font(.caption).foregroundStyle(.secondary)
+            if let preview = review.preview {
+                Text(preview.relativePath).font(.headline)
+                ScrollView([.horizontal, .vertical]) {
+                    Text(model.diff)
+                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }.frame(minHeight: 150)
+                Button("审阅备份应用…") {
+                    acceptsRisk = false
+                    Task { await review.prepareApplication(root: snapshot.root) }
+                }.disabled(model.busy || review.syntaxResults[preview.relativePath]?.status != .passed)
+            }
+            Spacer(minLength: 0)
+        }.padding(20)
+        .disabled(review.isApplying)
+        .onDisappear { model.reset() }
+        .onChange(of: snapshot) { _, _ in model.reset(); path = ""; plannedPaths = [] }
+        .onChange(of: seed) { _, _ in plannedPaths = [] }
+        .onChange(of: percent) { _, _ in plannedPaths = [] }
+        .onChange(of: excludedPrefix) { _, _ in plannedPaths = [] }
+        .sheet(item: $review.applicationApproval, onDismiss: { review.discardApplication() }) { approval in
+            VStack(alignment: .leading, spacing: 16) {
+                Text("确认单文件应用").font(.title2)
+                Text(approval.root.path).textSelection(.enabled)
+                Text(approval.preview.relativePath)
+                Toggle("已审阅 Diff，理解仅通过语法检查，工程构建和行为尚未验证", isOn: $acceptsRisk)
+                HStack {
+                    Button("取消", role: .cancel) { review.discardApplication() }
+                    Button("备份并应用", role: .destructive) {
+                        Task { await review.confirmApplication(approval, acknowledgesRisk: acceptsRisk) }
+                    }.disabled(!acceptsRisk || review.isApplying)
+                }
+            }.padding(24).frame(width: 620)
+                .interactiveDismissDisabled(review.isApplying)
+        }
+    }
+}

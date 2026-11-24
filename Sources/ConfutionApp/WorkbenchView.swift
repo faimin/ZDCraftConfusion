@@ -21,6 +21,9 @@ struct WorkbenchView: View {
                 if selection == .project { projectPanel }
                  else if selection == .recovery { recoveryPanel }
                  else if selection == .steganography { StegoPanelView(projectRoot: model.project) }
+                 else if selection == .injection, let snapshot = model.session.snapshot, !model.session.isScanning {
+                     InjectionPanelView(snapshot: snapshot, changeStore: model.changes)
+                 }
                 else if selection == .models {
                     TabView {
                         ProviderSettingsView().tabItem { Label("服务连接", systemImage: "network") }

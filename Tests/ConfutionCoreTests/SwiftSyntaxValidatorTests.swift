@@ -57,7 +57,9 @@ import Testing
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(FileManager.default.fileExists(atPath: marker.path))
-        await #expect(throws: (any Error).self) { _ = try await SwiftSyntaxValidator(executable: executable).validate(item) }
+        let queued = Task { try await SwiftSyntaxValidator(executable: executable).validate(item) }
+        queued.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await queued.value }
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         let second = try String(contentsOf: marker, encoding: .utf8).split(separator: "\n").map(String.init)

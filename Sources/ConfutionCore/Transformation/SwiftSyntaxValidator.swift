@@ -3,12 +3,28 @@ import Foundation
 private actor SyntaxProcessPermit {
     static let shared = SyntaxProcessPermit()
     private var active = false
-    func acquire() -> Bool {
-        guard !active else { return false }
-        active = true
-        return true
+    private var waiters: [(UUID, CheckedContinuation<Void, Error>)] = []
+    func acquire() async throws {
+        try Task.checkCancellation()
+        if !active { active = true; return }
+        guard waiters.count < 32 else { throw ProviderError.invalidConfiguration }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
     }
-    func release() { active = false }
+    private func cancel(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.0 == id }) else { return }
+        waiters.remove(at: index).1.resume(throwing: CancellationError())
+    }
+    func release() {
+        if waiters.isEmpty { active = false }
+        else { waiters.removeFirst().1.resume() }
+    }
 }
 
 public enum SyntaxValidationStatus: String, Sendable {
@@ -50,9 +66,7 @@ public actor SwiftSyntaxValidator {
     }
 
     public func validate(_ candidate: RefactorCandidate) async throws -> SyntaxValidationResult {
-        guard await SyntaxProcessPermit.shared.acquire() else {
-            throw ProviderError.invalidConfiguration
-        }
+        try await SyntaxProcessPermit.shared.acquire()
         do {
             let value = try await performValidation(candidate)
             await SyntaxProcessPermit.shared.release()
