@@ -300,6 +300,7 @@ import ConfutionCore
                 guard dartPath.hasPrefix("/") else { throw ProviderError.invalidConfiguration }
                 return try await DartSyntaxValidator(executable: URL(fileURLWithPath: dartPath)).validate(candidate)
             }
+            if candidate.replacement.relativePath.hasSuffix(".m") { return try await ObjectiveCSyntaxValidator().validate(candidate) }
             return try await syntaxValidator.validate(candidate)
         }
         syntaxOperation = task
@@ -367,7 +368,7 @@ import ConfutionCore
 
     func prepareApplication(root: URL) async {
         guard !busy, !isApplying, !isValidatingSyntax, let preview, previewRoot == root,
-              ["swift", "dart"].contains(URL(fileURLWithPath: preview.relativePath).pathExtension),
+              ["swift", "dart", "m"].contains(URL(fileURLWithPath: preview.relativePath).pathExtension),
               let candidate = candidates.first(where: { $0.replacement.relativePath == preview.relativePath && $0.replacement.replacement == preview.replacement }) else { return }
         let current = token
         let request = UUID()

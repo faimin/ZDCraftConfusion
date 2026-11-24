@@ -44,8 +44,8 @@ public actor CandidateApplication {
         try Task.checkCancellation()
         guard let validation, validation.status == .passed,
               (candidate.replacement.relativePath.hasSuffix(".swift") && validation.language == .swift)
-                || (candidate.replacement.relativePath.hasSuffix(".dart") && validation.language == .dart),
-              validation.language != .objectiveC,
+                || (candidate.replacement.relativePath.hasSuffix(".dart") && validation.language == .dart)
+                || (candidate.replacement.relativePath.hasSuffix(".m") && validation.language == .objectiveC),
               validation.replacementSHA256 == FileDigest.sha256(candidate.replacement.replacement) else {
             throw ProviderError.invalidConfiguration
         }

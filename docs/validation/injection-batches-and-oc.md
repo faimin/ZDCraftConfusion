@@ -1,0 +1,9 @@
+# Batch and Objective-C file injection
+
+The injection panel now generates up to 32 planned Swift candidates sequentially (16 MiB total candidate budget), with no partial publication on generation failure. Explicit all-candidate review feeds the existing one-shot batch backup/apply/restore. Source diff is computed directly from the current preview, preventing a previous file's diff from appearing under another filename.
+
+Objective-C .m selection supports deterministic append-only uncalled static functions, preserved original byte prefix, complexity 1–16 and repeated-marker refusal. Original/candidate private-copy Clang checking rejects directive introducers/digraphs/trigraphs, backslashes, double-underscore compiler builtins, attributes, asm and pragmas. This is a restrictive self-contained profile, not project/headers/framework parsing or macro expansion support. Single/batch apply requires an Objective-C-language result bound to exact candidate hash. Snapshot reads use component-by-component path validation before bounded regular-file reads.
+
+Independent review found parent-symlink read bypass, stale per-file diff and nonfunctional OC single-file review; corrected to shared safe snapshot loading, current-preview-derived diff and language-bound .m approval. It also found predefined macro/pragma gaps; restrictive gate expanded. These follow-up changes passed full suite but individual findings were not all reproduced RED first; do not treat that as equivalent to dedicated regression coverage.
+
+Validation: `rtk proxy swift test` → 217 Core +21 App =238 passed. New tests cover batch no-write generation and deterministic OC original-prefix/repeat/Clang/unsupported-input behavior. Existing backup/restore and language-bound tests remain green. No GUI/model/user-project acceptance claimed. Method-body syntax-backed insertion, OC project support, OC batch ratio planning and synthetic executable behavior still open.

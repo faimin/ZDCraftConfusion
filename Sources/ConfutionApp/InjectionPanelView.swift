@@ -21,12 +21,12 @@ struct InjectionPanelView: View {
     var body: some View {
         @Bindable var review = model.review
         VStack(alignment: .leading, spacing: 12) {
-            Text("Swift 文件级注入").font(.title2)
-            Text("在文件末尾添加私有、未调用的声明；保留原始字节。当前不支持方法体/OC 注入或跨文件语义验证，不承诺防检测。重复标记保守拒绝。")
+            Text("Swift／OC 文件级注入").font(.title2)
+            Text("在文件末尾添加私有、未调用的声明；保留原始字节。OC 仅自包含 .m，不支持预处理/依赖。当前不支持方法体注入或跨文件语义验证，不承诺防检测。重复标记保守拒绝。")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Swift 文件", selection: $path) {
                 Text("请选择").tag("")
-                ForEach(snapshot.files.filter { $0.relativePath.hasSuffix(".swift") }) { file in
+                ForEach(snapshot.files.filter { $0.relativePath.hasSuffix(".swift") || $0.relativePath.hasSuffix(".m") }) { file in
                     Text(file.relativePath).tag(file.relativePath)
                 }
             }
@@ -45,7 +45,21 @@ struct InjectionPanelView: View {
                     ForEach(plannedPaths, id: \.self) { item in Button(item) { path = item } }
                 }.disabled(plannedPaths.isEmpty)
             }
-            Text("比例计划只提供待审阅路径；仍需逐文件生成和显式应用，不会批量写入。").font(.caption)
+            Text("比例计划可生成最多 32 文件的批量候选；必须审阅并显式确认才会备份应用。").font(.caption)
+            HStack {
+                Button("生成计划内全部候选") {
+                    if let value = UInt64(seed) { Task { await model.generateBatch(snapshot: snapshot, paths: plannedPaths, seed: value, complexity: complexity) } }
+                }.disabled(plannedPaths.isEmpty || plannedPaths.count > 32 || model.busy)
+                Button("审阅全部候选应用…") { Task { await review.prepareBatchApplication(root: snapshot.root) } }
+                    .disabled(review.candidates.isEmpty || model.busy)
+            }
+            if review.candidates.count > 1 {
+                Menu("审阅候选文件") {
+                    ForEach(review.candidates, id: \.replacement.relativePath) { candidate in
+                        Button(candidate.replacement.relativePath) { Task { await review.show(candidate, root: snapshot.root) } }
+                    }
+                }
+            }
             HStack {
                 Button("生成并预览") {
                     if let value = UInt64(seed) {
@@ -59,7 +73,7 @@ struct InjectionPanelView: View {
             if let preview = review.preview {
                 Text(preview.relativePath).font(.headline)
                 ScrollView([.horizontal, .vertical]) {
-                    Text(model.diff)
+                    Text(renderDiff(preview))
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 }.frame(minHeight: 150)
                 Button("审阅备份应用…") {
@@ -90,5 +104,15 @@ struct InjectionPanelView: View {
             }.padding(24).frame(width: 620)
                 .interactiveDismissDisabled(review.isApplying)
         }
+        .sheet(item: $review.batchApplicationApproval, onDismiss: { review.discardApplication() }) { approval in
+            BatchCandidateApplicationSheet(approval: approval, committing: review.isApplying,
+                cancel: { review.discardApplication() },
+                confirm: { Task { await review.confirmBatchApplication(approval, acknowledgesRisk: true) } })
+        }
+    }
+
+    private func renderDiff(_ preview: ChangePreview) -> String {
+        if case .text(let text) = try? SourceTextDiff.render(original: preview.original, target: preview.replacement) { return text }
+        return "Diff 无法显示"
     }
 }

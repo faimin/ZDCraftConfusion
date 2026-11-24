@@ -4,6 +4,19 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct InjectionPanelModelTests {
+    @Test func plannedBatchGeneratesAllCandidatesWithoutImplicitWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["A", "B"] { try Data("struct \(name) {}\n".utf8).write(to: root.appendingPathComponent("\(name).swift")) }
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let model = InjectionPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
+        await model.generateBatch(snapshot: snapshot, paths: ["A.swift", "B.swift"], seed: 42, complexity: 1)
+        #expect(model.review.candidates.count == 2)
+        #expect(model.review.syntaxResults.count == 2)
+        #expect(model.review.batchApplicationApproval == nil)
+        for file in snapshot.files { #expect(FileDigest.sha256(try Data(contentsOf: root.appendingPathComponent(file.relativePath))) == file.sha256) }
+    }
     @Test func generationDoesNotApplyAndChangedSnapshotIsRejected() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
