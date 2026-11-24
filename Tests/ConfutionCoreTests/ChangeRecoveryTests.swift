@@ -11,6 +11,43 @@ func twoFileChange(root: URL) -> ChangeSet {
 }
 
 struct ChangeRecoveryTests {
+    @Test func overLimitOriginalIsRejectedBeforeCreatingAnUnrecoverableTransaction() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let file = project.url.appendingPathComponent("A.swift")
+        let original = Data(repeating: 65, count: PNGCarrier.maxCarrierBytes + 1)
+        try original.write(to: file)
+        let changes = ChangeSet(projectRoot: project.url, replacements: [
+            .init(relativePath: "A.swift", expectedOriginalSHA256: FileDigest.sha256(original), replacement: Data("changed".utf8))
+        ])
+        let store = ChangeStore(storageDirectory: storage.url)
+        await #expect(throws: (any Error).self) { try await store.apply(changes) }
+        #expect(try Data(contentsOf: file) == original)
+        #expect(try await store.pendingTransactions().isEmpty)
+    }
+    @Test func symlinkJournalAndBackupCannotAuthorizeRecovery() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory(), outside = try TestDirectory()
+        defer { project.remove(); storage.remove(); outside.remove() }
+        let source = try project.write("A.swift", "original")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(changeSet(root: project.url))
+        let transaction = storage.url.appendingPathComponent(id.uuidString)
+        let journal = transaction.appendingPathComponent("journal.json")
+        let bytes = try Data(contentsOf: journal)
+        let target = outside.url.appendingPathComponent("journal.json")
+        try bytes.write(to: target)
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.createSymbolicLink(at: journal, withDestinationURL: target)
+        await #expect(throws: (any Error).self) { try await store.transactionSummary(id: id) }
+        try FileManager.default.removeItem(at: journal)
+        try bytes.write(to: journal)
+        let backup = transaction.appendingPathComponent("0.backup")
+        let externalBackup = try outside.write("backup", "original")
+        try FileManager.default.removeItem(at: backup)
+        try FileManager.default.createSymbolicLink(at: backup, withDestinationURL: externalBackup)
+        await #expect(throws: (any Error).self) { try await store.restore(transactionID: id) }
+        #expect(try Data(contentsOf: source) == Data("changed".utf8))
+    }
     @Test func legacyJournalRemainsInspectableButCannotAuthorizeUnboundRecovery() async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }

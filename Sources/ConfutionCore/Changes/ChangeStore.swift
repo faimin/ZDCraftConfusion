@@ -30,8 +30,8 @@ public actor ChangeStore {
                   (attributes[.systemFileNumber] as? NSNumber)?.uint64Value == expectedRoot.1 else { throw ChangeError.invalidPath(url.path) }
         }
         func read(_ file: URL) throws -> Data {
-            if let maxFileBytes { return try StegoResourceLoader.readRegularFile(from: file, maxBytes: maxFileBytes) }
-            return try Data(contentsOf: file)
+            let limit = min(maxFileBytes ?? PNGCarrier.maxCarrierBytes, PNGCarrier.maxCarrierBytes)
+            return try StegoResourceLoader.readRegularFile(from: file, maxBytes: limit)
         }
         try checkRoot()
         let root = changeSet.projectRoot.standardizedFileURL.resolvingSymlinksInPath()
@@ -40,6 +40,7 @@ public actor ChangeStore {
         var originals: [Data] = []
         for item in changeSet.replacements {
             try Task.checkCancellation()
+            guard item.replacement.count <= PNGCarrier.maxCarrierBytes else { throw ChangeError.invalidJournal }
             try checkRoot()
             guard seen.insert(item.relativePath.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
                 throw ChangeError.duplicatePath(item.relativePath)
@@ -147,7 +148,8 @@ public actor ChangeStore {
 
     private func backupData(_ entry: ChangeJournal.Entry, id: UUID) throws -> Data {
         guard !entry.backupName.contains("/"), !entry.backupName.contains("..") else { throw ChangeError.invalidJournal }
-        return try Data(contentsOf: directory.appendingPathComponent(id.uuidString).appendingPathComponent(entry.backupName))
+        let url = try ChangeValidator.file(root: directory, relativePath: "\(id.uuidString)/\(entry.backupName)")
+        return try StegoResourceLoader.readRegularFile(from: url, maxBytes: PNGCarrier.maxCarrierBytes)
     }
 
     private func rootIdentity(_ root: URL) throws -> ChangeJournal.RootIdentity {
@@ -160,7 +162,9 @@ public actor ChangeStore {
     }
 
     private func save(_ journal: ChangeJournal) throws {
-        try privateWrite(JSONEncoder().encode(journal), to: directory.appendingPathComponent(journal.transactionID.uuidString).appendingPathComponent("journal.json"))
+        let data = try JSONEncoder().encode(journal)
+        guard data.count <= 4 * 1_048_576 else { throw ChangeError.invalidJournal }
+        try privateWrite(data, to: directory.appendingPathComponent(journal.transactionID.uuidString).appendingPathComponent("journal.json"))
     }
 
     private func privateDirectory(_ url: URL) throws {
@@ -177,7 +181,8 @@ public actor ChangeStore {
     }
 
     private func load(_ id: UUID) throws -> ChangeJournal {
-        let data = try Data(contentsOf: directory.appendingPathComponent(id.uuidString).appendingPathComponent("journal.json"))
+        let url = try ChangeValidator.file(root: directory, relativePath: "\(id.uuidString)/journal.json")
+        let data = try StegoResourceLoader.readRegularFile(from: url, maxBytes: 4 * 1_048_576)
         let journal = try JSONDecoder().decode(ChangeJournal.self, from: data)
         guard (1...2).contains(journal.schemaVersion), journal.transactionID == id,
               journal.schemaVersion == 1 || journal.rootIdentity != nil else { throw ChangeError.invalidJournal }
