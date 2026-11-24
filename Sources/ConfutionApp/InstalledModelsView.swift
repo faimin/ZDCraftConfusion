@@ -8,7 +8,7 @@ struct InstalledModelsView: View {
     @State private var selectedURL: URL?
     @State private var requestID = UUID()
     @State private var inventory: InstalledModel?
-    @State private var status = "选择已有 GGUF 文件或 safetensors/MLX 权重目录。不下载、不复制、不修改缓存。"
+    @State private var status = "选择已有 GGUF 文件或仅供识别的 safetensors 目录。不下载、不复制、不修改缓存。"
     @State private var busy = false
     @State private var choosingRuntime = false
     @State private var runtimeURL: URL?
@@ -40,7 +40,7 @@ struct InstalledModelsView: View {
                 } else { Text("尚未识别模型。") }
             }
             Section("使用边界") {
-                Text("不会把 safetensors 自动当作 MLX 模型，也不会执行模型目录中的 Python 代码。MLX 推理仍在实现；已有 Ollama/LM Studio 可在服务连接页显式配置。")
+                Text("按当前产品范围不使用 MLX；safetensors 仅只读识别，不支持推理，不执行模型目录中的 Python 代码。GGUF 使用显式选择的已有运行时；Ollama/LM Studio 在服务连接页配置。")
             }
             Section("GGUF · 显式执行本机 llama.cpp CLI") {
                 TextField("本机配置名称", text: $configurationName).disabled(busy)

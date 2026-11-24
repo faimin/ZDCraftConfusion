@@ -1,0 +1,23 @@
+# Remaining acceptance register (2026-11-24)
+
+This register prevents “all modules have an entry” from being confused with full completion. User asked for continuous execution; no intermediate approval is required except newly external/security-sensitive effects. MLX was explicitly excluded by the user and is no longer a blocker.
+
+## Outstanding implementation / validation
+- Swift symbols: framework/import/project indexing, protocol/dynamic/interface-file protection/update, overload/scope mapping and broader names; current compiler-backed standalone profile is restricted.
+- Objective-C: cross-file/header/framework/Pod context, protocol/delegate/accessor/category/interface-file linkage; single-translation-unit selector profile only.
+- Pod: directory/file moves and durable move recovery, broader static dependency configurations and PCH/bindings, actual CocoaPods build/behavior/restore; current logical/module name profile leaves paths unchanged.
+- AI: weighted multi-provider selection with explicit per-destination consent, structural/token chunking and protected-symbol context, staged/historical checkpoint resume, comprehensive project build/behavior checks/version switch UI. Shared provider admission/retry/checkpoints and reviewed batch replacement do not close these.
+- Injection: Swift explicit-return body profile undergoing validation; OC method-body location and richer filters remain; file-level behavior fixtures are not universal preservation guarantees.
+- Git: complete configured-filter/LFS policy and full fixture coverage; never silently resolve/download LFS or execute repository filters.
+- Flutter: dependency-bearing Flutter build/test and process-tree lifecycle acceptance; standalone Dart checks only.
+- Steganography: additional carrier scope and loader/real Pod/resource/GUIs. Existing PNG single/shards/encryption/resource restore remain supported, not hidden/detection-free claims.
+- Workbench: full resumable job history, all-module redacted logs/settings/accessibility/shortcut audit and GUI walkthrough.
+
+## External acceptance requirements (not silently authorized)
+- Real GGUF inference: explicit existing model/runtime selection; no whole-home/cache scan or model downloads. Fake CLI tests remain mocks.
+- Real providers: explicitly configured endpoints and credentials, fixed synthetic prompt or separately confirmed source scope. No paid/source request under test-suite authority.
+- Keychain: actual prompt workflows require interactive acceptance evidence.
+- GUI: screenshots and native navigation/importer/review/recovery flow, including sandbox bookmark behavior. Build/model tests are not GUI evidence.
+- Signing: release locally ad-hoc signed, not Developer ID notarized. No publishing credentials or notarization authorization present.
+
+Latest verified test counts belong in the per-feature ledger, never infer completion from count. Background test/build results must be received before marking them passed.
