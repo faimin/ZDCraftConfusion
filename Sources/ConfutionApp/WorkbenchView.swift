@@ -69,7 +69,7 @@ struct WorkbenchView: View {
             case .failure(let error): model.errorMessage = error.localizedDescription
             }
         }
-        .task { await model.refreshRecovery() }
+        .task { await model.loadPreferences(); await model.refreshRecovery() }
         .sheet(item: $model.recoverySelection) { summary in
             VStack(alignment: .leading, spacing: 16) {
                 Text("确认恢复原始文件").font(.title2)
@@ -115,12 +115,16 @@ struct WorkbenchView: View {
                     HStack {
                         Button("生成 JSON 供复制") { model.exportScanSettings() }
                         Button("导入上方 JSON") { model.importScanSettings() }
+                        Button("保存设置与项目书签") { Task { await model.savePreferences() } }
+                        if let recent = model.recentProject {
+                            Button("重新打开已授权项目") { Task { await model.scan(recent) } }
+                        }
                         if let root = model.project {
                             Button("按当前设置重新扫描") { Task { await model.scan(root) } }
                         }
                     }
                     Text(model.scanSettingsStatus).font(.caption).textSelection(.enabled)
-                }.disabled(model.session.isScanning)
+                }.disabled(model.session.isScanning || model.loadingPreferences)
             }
             if model.session.isScanning {
                 ProgressView("正在扫描…").padding()

@@ -17,6 +17,10 @@ import ConfutionCore
     var scanOptions = ScanOptions()
     var scanSettingsJSON = ""
     var scanSettingsStatus = "设置只影响下一次显式扫描；不会自动扫描或发送源码。"
+    var recentProject: URL?
+    private let preferences: ProjectPreferencesStore
+    private var preferencesLoaded = false
+    var loadingPreferences = false
     private let jobs: JobStore
     let changes: ChangeStore
 
@@ -24,6 +28,7 @@ import ConfutionCore
         let base = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")
         jobs = JobStore(directory: base.appendingPathComponent("jobs"))
         changes = ChangeStore(storageDirectory: base.appendingPathComponent("transactions"))
+        preferences = ProjectPreferencesStore(file: base.appendingPathComponent("project-preferences.json"))
         logs.append(.ready)
     }
 
@@ -74,7 +79,7 @@ import ConfutionCore
     func exportFilteredLogs() throws -> Data { try logs.export(level: logLevel, query: logQuery) }
 
     func importScanSettings() {
-        guard !session.isScanning else { return }
+        guard !session.isScanning, !loadingPreferences else { return }
         do {
             let settings = try ScanSettings.importData(Data(scanSettingsJSON.utf8))
             scanOptions = settings.options
@@ -87,5 +92,25 @@ import ConfutionCore
             scanSettingsJSON = String(decoding: try ScanSettings(options: scanOptions).exportData(), as: UTF8.self)
             scanSettingsStatus = "已生成版本化 JSON；可复制保存。不包含路径、凭据、源码或发送授权。"
         } catch { scanSettingsStatus = "导出失败：请检查扫描设置。" }
+    }
+
+    func loadPreferences() async {
+        guard !preferencesLoaded else { return }
+        preferencesLoaded = true
+        loadingPreferences = true
+        defer { loadingPreferences = false }
+        do {
+            if let saved = try await preferences.load() {
+                scanOptions = saved.options
+                recentProject = try saved.resolveProject()
+            }
+        } catch { scanSettingsStatus = "保存的设置或项目授权不可用；请重新选择，不自动扫描。" }
+    }
+
+    func savePreferences() async {
+        guard !loadingPreferences else { return }
+        let options = scanOptions, root = project ?? recentProject
+        do { try await preferences.save(options: options, project: root); recentProject = root; scanSettingsStatus = "已保存扫描设置和所选项目授权书签；重启不自动扫描。" }
+        catch { scanSettingsStatus = "设置保存失败；损坏或未来版本记录不会覆盖。" }
     }
 }
