@@ -6,6 +6,8 @@ import ConfutionCore
     let review: RefactorPanelModel
     private let engine = SwiftInjection()
     private let ocEngine = ObjectiveCInjection()
+    private let bodyEngine = SwiftBodyInjection()
+    var useMethodBody = false
     private var generation: Task<RefactorCandidate, Error>?
     private var batchGeneration: Task<[RefactorCandidate], Error>?
     private var revision = UUID()
@@ -92,7 +94,11 @@ import ConfutionCore
 
     private func generateCandidate(snapshot: ProjectSnapshot, path: String, seed: UInt64, complexity: Int) async throws -> RefactorCandidate {
         if path.hasSuffix(".m") {
+            guard !useMethodBody else { throw SwiftInjectionError.unsupportedInput }
             return try await ocEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
+        }
+        if useMethodBody {
+            return try await bodyEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
         }
         return try await engine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
     }

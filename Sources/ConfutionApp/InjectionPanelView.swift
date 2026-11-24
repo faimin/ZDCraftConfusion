@@ -22,7 +22,7 @@ struct InjectionPanelView: View {
         @Bindable var review = model.review
         VStack(alignment: .leading, spacing: 12) {
             Text("Swift／OC 文件级注入").font(.title2)
-            Text("在文件末尾添加私有、未调用的声明；保留原始字节。OC 仅自包含 .m，不支持预处理/依赖。当前不支持方法体注入或跨文件语义验证，不承诺防检测。重复标记保守拒绝。")
+            Text("默认文件末尾追加未调用声明，保留原始字节；可选 Swift 显式 return 方法体局部函数插入（会改变源码行号诊断）。OC 仅自包含 .m 文件级，不支持预处理/依赖。无跨文件语义或防检测保证；重复标记保守拒绝。")
                 .font(.caption).foregroundStyle(.secondary)
             Picker("Swift 文件", selection: $path) {
                 Text("请选择").tag("")
@@ -31,6 +31,8 @@ struct InjectionPanelView: View {
                 }
             }
             TextField("可复现 seed（UInt64）", text: $seed)
+            Toggle("Swift 显式 return 方法体内插入未调用局部函数（不支持 OC/隐式返回）", isOn: $model.useMethodBody)
+                .disabled(model.busy)
             Stepper("复杂度：\(complexity) 个未调用函数", value: $complexity, in: 1...16)
             Stepper("计划比例：\(percent)%（向上取整）", value: $percent, in: 0...100, step: 5)
             TextField("排除路径前缀（可选，如 Generated/）", text: $excludedPrefix)

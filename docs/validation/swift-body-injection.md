@@ -1,0 +1,9 @@
+# Swift explicit-return body insertion
+
+Implemented compiler `-dump-parse` JSON brace offsets for ordinary `func_decl` bodies whose first AST element is explicit `return_stmt`. Insert only uncalled local functions with literal integer arithmetic. Implicit-return bodies are rejected because inserting a declaration may invalidate implicit-return semantics. Retain separate source files and original hash; candidate standard-library typecheck is required. No project sources executed by the product.
+
+Limits: 1,000,000 original bytes, <=1 MiB candidate, complexity 1–16, <=100 insertion bodies, 8 MiB AST and 15s parser subprocess, existing 60s typecheck limit. Snapshot entry validates all path components and hash before read. Source-data API rejects absolute/traversal/empty/NUL path components. Imports/macros/attributes/repeat markers conservatively refused. Typecheck and parsing are not full project verification.
+
+UI now offers default file-scope or optional Swift body mode. OC remains file-scope only. Insertion changes source line positions and thus diagnostics; no identical diagnostic/debug-location guarantee. Existing body text is preserved, not globally reformatted.
+
+Focused test initially failed for absent API then passed real typecheck, explicit-return preservation and implicit-return refusal. Independent review found source-data path validation and outdated UI copy, corrected; dedicated path regressions added. Full background suite passed 225 Core +21 App =246 tests. The subsequently added synthetic executable assertion was separately rerun using `rtk proxy swift test --filter SwiftBodyInjectionTests`: passed (real compiler and output `42\n`). This latest assertion was not present in the preceding full-suite run. Help-window integration also passed `rtk proxy swift build`. `rtk proxy bash scripts/build-app.sh` succeeded with local ad-hoc signature and valid Info.plist; not notarized. `rtk git diff --check` clean.
