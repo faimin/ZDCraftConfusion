@@ -26,7 +26,9 @@ struct BatchCandidateApplicationSheet: View {
                     }
                 }
             }
-            Toggle("我已审阅全部文件，接受未验证的工程/行为风险，同意备份后批量写入。", isOn: $acknowledgesRisk)
+            Text("应用会在本机持续保留原文和候选的明文备份，用于恢复与版本切换；不会自动清理。请勿在共享设备上忽略此保留风险。")
+                .font(.caption)
+            Toggle("我已审阅全部文件，接受未验证的工程/行为风险及明文保留，同意备份后批量写入。", isOn: $acknowledgesRisk)
             HStack {
                 Button("取消", role: .cancel, action: cancel).disabled(committing)
                 Spacer()

@@ -73,7 +73,9 @@ struct PodRenamePanelView: View {
                             }
                         }
                     }
-                    Toggle("已审阅全部变更，理解未构建验证和可恢复非原子提交风险，同意备份应用。", isOn: $acceptsRisk)
+                    Text("应用会在本机持续保留原文和候选的明文备份，用于恢复与版本切换，不会自动清理。")
+                        .font(.caption)
+                    Toggle("已审阅全部变更，接受明文保留、未构建验证和可恢复非原子提交风险，同意备份应用。", isOn: $acceptsRisk)
                     HStack {
                         Button("取消", role: .cancel) { model.reset() }.disabled(model.busy)
                         Spacer()

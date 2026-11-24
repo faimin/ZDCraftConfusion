@@ -166,6 +166,7 @@ struct WorkbenchView: View {
                 }
             }
             Text("可恢复事务").font(.headline)
+            VersionSwitchView(store: model.changes)
             List(model.transactions, id: \.self) { id in
                 Button(id.uuidString) { Task { await model.selectRecovery(id) } }
                     .font(.system(.caption, design: .monospaced))

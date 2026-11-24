@@ -7,6 +7,7 @@ struct ChangeJournal: Codable {
         let originalSHA256: String
         let appliedSHA256: String
         let backupName: String
+        var candidateBackupName: String? = nil
         var state: State
     }
     struct RootIdentity: Codable, Equatable {

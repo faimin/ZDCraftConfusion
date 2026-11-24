@@ -259,7 +259,9 @@ private struct CandidateApplicationSheet: View {
                 code("原文", data: approval.preview.original)
                 code("将写入的候选", data: approval.preview.replacement)
             }
-            Toggle("我已审阅此文件，知晓仅语法通过，类型、项目构建与行为未验证；同意备份后写入。", isOn: $acknowledgesRisk)
+            Text("应用会在本机持续保留原文和候选的明文备份，用于恢复与版本切换，不会自动清理。")
+                .font(.caption)
+            Toggle("我已审阅此文件，知晓仅语法通过，类型、项目构建与行为未验证；接受明文保留并同意写入。", isOn: $acknowledgesRisk)
             HStack {
                 Button("取消", role: .cancel, action: cancel).disabled(committing)
                 Spacer()

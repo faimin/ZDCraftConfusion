@@ -102,7 +102,9 @@ struct InjectionPanelView: View {
                 Text("确认单文件应用").font(.title2)
                 Text(approval.root.path).textSelection(.enabled)
                 Text(approval.preview.relativePath)
-                Toggle("已审阅 Diff，理解仅通过语法检查，工程构建和行为尚未验证", isOn: $acceptsRisk)
+                Text("应用会在本机持续保留原文和候选的明文备份，用于恢复与版本切换，不会自动清理。")
+                    .font(.caption)
+                Toggle("已审阅 Diff，接受明文保留，理解仅通过语法检查，工程构建和行为尚未验证", isOn: $acceptsRisk)
                 HStack {
                     Button("取消", role: .cancel) { review.discardApplication() }
                     Button("备份并应用", role: .destructive) {

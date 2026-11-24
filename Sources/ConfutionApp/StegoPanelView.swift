@@ -290,6 +290,8 @@ struct StegoPanelView: View {
                 Text("确认替换 PNG 资源").font(.title2)
                 Text(approval.root.path).textSelection(.enabled)
                 Text("将备份并替换以下全部现有文件。多文件不是文件系统级原子事务；中途失败可能部分应用，请使用任务与恢复。图片附加块可能被构建工具删除；工程构建和运行行为未验证。密钥不会保存到备份或日志。")
+                Text("本机将持续保留原资源和候选资源的逐字节备份，不会自动清理；备份本身没有额外加密保护。")
+                    .font(.caption)
                 List(approval.previews) { preview in
                     VStack(alignment: .leading) {
                         Text(preview.relativePath)

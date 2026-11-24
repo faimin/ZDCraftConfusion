@@ -58,7 +58,9 @@ public actor ChangeStore {
         for (index, item) in changeSet.replacements.enumerated() {
             let backupName = "\(index).backup"
             try privateWrite(originals[index], to: transaction.appendingPathComponent(backupName))
-            journal.entries.append(.init(relativePath: item.relativePath, originalSHA256: item.expectedOriginalSHA256, appliedSHA256: FileDigest.sha256(item.replacement), backupName: backupName, state: .pending))
+            let candidateName = "\(index).candidate"
+            try privateWrite(item.replacement, to: transaction.appendingPathComponent(candidateName))
+            journal.entries.append(.init(relativePath: item.relativePath, originalSHA256: item.expectedOriginalSHA256, appliedSHA256: FileDigest.sha256(item.replacement), backupName: backupName, candidateBackupName: candidateName, state: .pending))
         }
         try save(journal)
         for (index, item) in changeSet.replacements.enumerated() {
@@ -96,6 +98,49 @@ public actor ChangeStore {
     public func transactionSummary(id: UUID) throws -> TransactionSummary {
         let journal = try load(id)
         return TransactionSummary(id: id, root: journal.root, paths: journal.entries.map(\.relativePath))
+    }
+
+    func restoredCandidate(id: UUID, authorizedRoot: URL? = nil) throws -> (ChangeSet, (UInt64, UInt64)) {
+        let journal = try load(id)
+        if let authorizedRoot {
+            guard authorizedRoot.standardizedFileURL == journal.root.standardizedFileURL else { throw ChangeError.invalidJournal }
+        }
+        guard let identity = journal.rootIdentity, try rootIdentity(journal.root) == identity,
+              !journal.entries.isEmpty, journal.entries.count <= 1000,
+              journal.entries.allSatisfy({ $0.state == .restored }) else { throw ChangeError.invalidJournal }
+        var retained = 0
+        let replacements = try journal.entries.map { entry in
+            try Task.checkCancellation()
+            guard let name = entry.candidateBackupName, !name.contains("/"), !name.contains("..") else { throw ChangeError.invalidJournal }
+            let url = try ChangeValidator.file(root: directory, relativePath: "\(id.uuidString)/\(name)")
+            let data = try StegoResourceLoader.readRegularFile(from: url, maxBytes: PNGCarrier.maxCarrierBytes)
+            guard data.count <= 64 * 1_048_576 - retained, FileDigest.sha256(data) == entry.appliedSHA256 else { throw ChangeError.invalidBackup(entry.relativePath) }
+            retained += data.count
+            return FileReplacement(relativePath: entry.relativePath, expectedOriginalSHA256: entry.originalSHA256, replacement: data)
+        }
+        return (.init(projectRoot: journal.root, replacements: replacements), (identity.device, identity.inode))
+    }
+
+    /// Returns at most 1,000 eligible IDs. Unrelated/orphan entries do not
+    /// invalidate history; callers can request subsequent UUID-ordered pages.
+    public func restoredTransactions(after cursor: UUID? = nil) throws -> [UUID] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        var result: [UUID] = []
+        guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { throw ChangeError.invalidJournal }
+        for case let url as URL in entries {
+            try Task.checkCancellation()
+            guard let id = UUID(uuidString: url.lastPathComponent),
+                  cursor.map({ id.uuidString > $0.uuidString }) ?? true,
+                  let journal = try? load(id),
+                  !journal.entries.isEmpty, journal.entries.allSatisfy({ $0.state == .restored && $0.candidateBackupName != nil }) else { continue }
+            result.append(id)
+            if result.count > 1000 {
+                result.sort { $0.uuidString < $1.uuidString }
+                result.removeLast()
+            }
+        }
+        return result.sorted { $0.uuidString < $1.uuidString }
     }
 
     public func restore(transactionID: UUID) async throws {
