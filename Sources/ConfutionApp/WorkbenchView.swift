@@ -42,6 +42,9 @@ struct WorkbenchView: View {
                 else if (selection == .swiftClasses || selection == .methods), let snapshot = model.session.snapshot, !model.session.isScanning {
                     SwiftSymbolPanelView(snapshot: snapshot, kind: selection == .swiftClasses ? .classes : .methods, changeStore: model.changes)
                 }
+                else if selection == .pods, let root = model.project, !model.session.isScanning {
+                    PodRenamePanelView(root: root, store: model.changes)
+                }
                 else {
                     ContentUnavailableView((selection ?? .project).title, systemImage: (selection ?? .project).symbol,
                         description: Text("待实现 · 已纳入完整功能计划，当前版本不会执行此操作。"))
