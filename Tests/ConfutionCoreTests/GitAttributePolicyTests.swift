@@ -3,6 +3,23 @@ import Testing
 @testable import ConfutionCore
 
 struct GitAttributePolicyTests {
+    @Test func fixedCommitAttributesDoNotUseNewIndexRules() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        try directory.write("A.swift", "struct A {}")
+        try directory.write(".gitattributes", "*.swift filter=historic\n")
+        try await git(["add", "--", "."], root: directory.url)
+        try await git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"], root: directory.url)
+        let reader = GitCommitReader()
+        let commit = try await reader.resolve(root: directory.url, revision: "HEAD")
+        try directory.write(".gitattributes", "*.swift filter=current\n")
+        try await git(["add", "--", ".gitattributes"], root: directory.url)
+        try await git(["config", "filter.historic.clean", "touch EXECUTED; cat"], root: directory.url)
+        #expect(try await reader.attributes(root: directory.url, commitID: commit, relativePath: "A.swift").filter == "historic")
+        #expect(try await GitIndexReader().attributes(projectRoot: directory.url, relativePath: "A.swift").filter == "current")
+        #expect(!FileManager.default.fileExists(atPath: directory.url.appendingPathComponent("EXECUTED").path))
+    }
     private func git(_ arguments: [String], root: URL) async throws {
         let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/git"),
             arguments: arguments, directory: root,

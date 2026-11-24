@@ -111,6 +111,7 @@ struct GitCommitPreviewView: View {
                 if let fixedTarget { commit = fixedTarget }
                 else { commit = try await reader.resolve(root: root, revision: revision) }
                 let value = try await reader.read(root: root, commitID: commit, relativePath: path)
+                let attributes = try await reader.attributes(root: root, commitID: commit, relativePath: path)
                 try Task.checkCancellation()
                 guard request == token else { return }
                 guard GitLFSPointer.inspect(value.data) == .notPointer else {
@@ -122,7 +123,7 @@ struct GitCommitPreviewView: View {
                     return
                 }
                 blob = value
-                message = "历史 blob \(value.objectID) · \(value.data.count) 字节。仅针对固定版本生成候选，不是基准 Diff 或工作树应用。"
+                message = "历史 blob \(value.objectID) · \(value.data.count) 字节。filter=\(attributes.filter)，encoding=\(attributes.workingTreeEncoding)，eol=\(attributes.endOfLine)。固定提交属性仍可能受仓库 info/attributes 覆盖；未执行转换。仅生成候选，不是工作树应用。"
             } catch {
                 if request == token, !Task.isCancelled { message = "无法读取本机提交对象：请检查提交、路径、普通文件类型和大小。不会 fetch 缺失对象。" }
             }

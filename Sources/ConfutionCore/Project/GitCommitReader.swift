@@ -11,6 +11,28 @@ public struct GitCommitBlob: Sendable {
 public actor GitCommitReader {
     public init() {}
 
+    /// Fixed-tree attributes plus repository-local info/attributes overrides.
+    /// Reports metadata only; never executes conversion drivers.
+    public func attributes(root: URL, commitID: String, relativePath: String) async throws -> GitIndexAttributes {
+        try Task.checkCancellation()
+        guard validID(commitID), !relativePath.isEmpty, !relativePath.hasPrefix("/"),
+              !relativePath.contains("\0"), relativePath.utf8.count <= 4096,
+              relativePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw GitStatusError.malformed }
+        let output = try await run(["-c", "core.attributesFile=/dev/null", "check-attr", "--source=\(commitID)", "-z", "filter", "working-tree-encoding", "eol", "--", relativePath], root: root, limit: 32_768)
+        let fields = output.split(separator: 0, omittingEmptySubsequences: false)
+        guard fields.count == 10, fields.last?.isEmpty == true else { throw GitStatusError.malformed }
+        var values: [String: String] = [:]
+        for offset in stride(from: 0, to: 9, by: 3) {
+            guard String(data: fields[offset], encoding: .utf8) == relativePath,
+                  let attribute = String(data: fields[offset + 1], encoding: .utf8),
+                  ["filter", "working-tree-encoding", "eol"].contains(attribute), values[attribute] == nil,
+                  let value = String(data: fields[offset + 2], encoding: .utf8), !value.isEmpty else { throw GitStatusError.malformed }
+            values[attribute] = value
+        }
+        guard let filter = values["filter"], let encoding = values["working-tree-encoding"], let eol = values["eol"] else { throw GitStatusError.malformed }
+        return .init(filter: filter, workingTreeEncoding: encoding, endOfLine: eol)
+    }
+
     public func resolve(root: URL, revision: String) async throws -> String {
         guard !revision.isEmpty, revision.utf8.count <= 1024, !revision.hasPrefix("-"), !revision.contains("\0"), !revision.contains("\n") else {
             throw GitStatusError.malformed
