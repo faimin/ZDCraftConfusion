@@ -23,3 +23,6 @@ Closed profile: exactly one self-contained .m, 1 MiB; <=100 selectors, 16 MiB AS
 - Deferred tests: expanded mapping fuzz/boundary cases, cancellation/stale UI handshake, protocol/ownership/runtime rejection variants, synthetic before/after executable behavior and manual GUI.
 
 No user projects transformed, no uploads/downloads. MLX, Pod rename, full language tooling and integrated acceptance remain uncompleted; keep completion roadmap authoritative.
+
+## Synthetic executable acceptance added
+`CompilerTransformationAcceptanceTests` compiles/runs dedicated temporary Swift two-file class rename and Objective-C multi-argument selector rename fixtures before/after. Both retain stdout `42\n`, exit 0 and exact original hashes after shared transaction restore. Separate self-contained OC injection compiles/runs with `42\n` and restores exact bytes. Harness code/runtime allocation is outside transformation scope. These are actual installed compiler/runtime checks, not mocks; they do not generalize to framework/dynamic interfaces. Final suite after adding acceptance: 224 Core +21 App =245 passed. MLX subsequently removed by explicit user scope amendment; older paragraph above is historical.
