@@ -3,6 +3,15 @@ import Testing
 @testable import ConfutionCore
 
 @Suite(.serialized) struct SwiftInjectionTests {
+    @Test func objectiveCPlanIsExplicitAndKeepsDefaultSwiftScope() throws {
+        let paths = ["A.swift", "B.m", "C.mm", "Generated/D.m", "Header.h"]
+        #expect(try SwiftInjectionPlan.select(paths: paths, percent: 100, seed: 42) == ["A.swift"])
+        let plan = try SwiftInjectionPlan.select(paths: paths, percent: 100, seed: 42,
+            excludingPrefixes: ["Generated/"], includeObjectiveC: true)
+        #expect(Set(plan) == ["A.swift", "B.m"])
+        #expect(plan == (try SwiftInjectionPlan.select(paths: paths.reversed(), percent: 100, seed: 42,
+            excludingPrefixes: ["Generated/"], includeObjectiveC: true)))
+    }
     @Test func seededRatioPlanFiltersAndIsIndependentOfSelectionOrder() throws {
         let paths = ["A.swift", "B.swift", "C.swift", "D.swift", "Generated/E.swift", "Other.dart"]
         let plan = try SwiftInjectionPlan.select(paths: paths, percent: 50, seed: 42, excludingPrefixes: ["Generated/"])

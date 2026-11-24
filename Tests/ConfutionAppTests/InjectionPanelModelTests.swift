@@ -4,6 +4,22 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct InjectionPanelModelTests {
+    @Test func mixedSwiftObjectiveCPlanPublishesLanguageBoundCandidatesWithoutWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("struct A {}\n".utf8).write(to: root.appendingPathComponent("A.swift"))
+        try Data("int answer(void) { return 42; }\n".utf8).write(to: root.appendingPathComponent("B.m"))
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let paths = try SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath), percent: 100, seed: 42, includeObjectiveC: true)
+        let model = InjectionPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
+        await model.generateBatch(snapshot: snapshot, paths: paths, seed: 42, complexity: 1)
+        #expect(model.review.candidates.count == 2)
+        #expect(model.review.syntaxResults["A.swift"]?.language == .swift)
+        #expect(model.review.syntaxResults["B.m"]?.language == .objectiveC)
+        #expect(model.review.batchApplicationApproval == nil)
+        for file in snapshot.files { #expect(FileDigest.sha256(try Data(contentsOf: root.appendingPathComponent(file.relativePath))) == file.sha256) }
+    }
     @Test func plannedBatchGeneratesAllCandidatesWithoutImplicitWrites() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

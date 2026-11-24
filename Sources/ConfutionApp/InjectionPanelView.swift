@@ -10,6 +10,7 @@ struct InjectionPanelView: View {
     @State private var percent = 100
     @State private var excludedPrefix = ""
     @State private var plannedPaths: [String] = []
+    @State private var includeObjectiveC = false
     @State private var acceptsRisk = false
 
     init(snapshot: ProjectSnapshot, changeStore: ChangeStore) {
@@ -33,6 +34,8 @@ struct InjectionPanelView: View {
             TextField("可复现 seed（UInt64）", text: $seed)
             Toggle("Swift 显式 return 方法体内插入未调用局部函数（不支持 OC/隐式返回）", isOn: $model.useMethodBody)
                 .disabled(model.busy)
+            Toggle("比例计划包含 Objective-C .m（仅文件级追加）", isOn: $includeObjectiveC)
+                .disabled(model.busy || model.useMethodBody)
             Stepper("复杂度：\(complexity) 个未调用函数", value: $complexity, in: 1...16)
             Stepper("计划比例：\(percent)%（向上取整）", value: $percent, in: 0...100, step: 5)
             TextField("排除路径前缀（可选，如 Generated/）", text: $excludedPrefix)
@@ -40,7 +43,8 @@ struct InjectionPanelView: View {
                 Button("生成比例计划") {
                     if let value = UInt64(seed) {
                         plannedPaths = (try? SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath),
-                            percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix])) ?? []
+                            percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix],
+                            includeObjectiveC: includeObjectiveC && !model.useMethodBody)) ?? []
                     }
                 }.disabled(UInt64(seed) == nil || model.busy)
                 Menu("计划文件（\(plannedPaths.count)）") {
@@ -91,6 +95,8 @@ struct InjectionPanelView: View {
         .onChange(of: seed) { _, _ in plannedPaths = [] }
         .onChange(of: percent) { _, _ in plannedPaths = [] }
         .onChange(of: excludedPrefix) { _, _ in plannedPaths = [] }
+        .onChange(of: includeObjectiveC) { _, _ in plannedPaths = [] }
+        .onChange(of: model.useMethodBody) { _, _ in plannedPaths = []; includeObjectiveC = false }
         .sheet(item: $review.applicationApproval, onDismiss: { review.discardApplication() }) { approval in
             VStack(alignment: .leading, spacing: 16) {
                 Text("确认单文件应用").font(.title2)

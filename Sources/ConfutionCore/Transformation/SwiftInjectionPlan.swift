@@ -4,7 +4,7 @@ import Foundation
 /// Plans contain no write permissions. Every selected file still requires independent review.
 public enum SwiftInjectionPlan {
     public static func select(paths: [String], percent: Int, seed: UInt64,
-                              excludingPrefixes: [String] = []) throws -> [String] {
+                              excludingPrefixes: [String] = [], includeObjectiveC: Bool = false) throws -> [String] {
         guard paths.count <= 20_000, (0...100).contains(percent), excludingPrefixes.count <= 100,
               excludingPrefixes.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 }),
               paths.allSatisfy({ path in
@@ -12,7 +12,7 @@ public enum SwiftInjectionPlan {
                   path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
               }) else { throw SwiftInjectionError.unsupportedInput }
         let eligible = Set(paths).filter { path in
-            path.hasSuffix(".swift") && !excludingPrefixes.contains(where: { path.hasPrefix($0) })
+            (path.hasSuffix(".swift") || (includeObjectiveC && path.hasSuffix(".m"))) && !excludingPrefixes.contains(where: { path.hasPrefix($0) })
         }
         let scored: [(path: String, digest: String)] = eligible.map { path in
             (path: path, digest: FileDigest.sha256(Data("\(seed):\(path)".utf8)))
