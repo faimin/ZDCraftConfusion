@@ -4,6 +4,8 @@ import ConfutionCore
 
 struct VersionSwitchView: View {
     let store: ChangeStore
+    var refreshRevision = UUID()
+    var didApply: () async -> Void = {}
     @State private var transactions: [UUID] = []
     @State private var gate: VersionSwitchGate?
     @State private var approval: VersionSwitchApproval?
@@ -73,12 +75,20 @@ struct VersionSwitchView: View {
                             guard item.previews.allSatisfy({ VersionSwitchReview(original: $0.original, replacement: $0.replacement).canConfirm }) else { return }
                             do {
                                 let id = try await gate.confirm(id: item.id)
-                                status = "已切换，新的恢复事务：\(id)。请刷新事务列表。"
+                                status = "已切换，新的恢复事务：\(id)。"
+                                await didApply()
                             } catch { status = "切换停止，可能部分提交；请刷新事务列表检查。" }
                         }
                     }.disabled(!accepts || busy || !item.previews.allSatisfy { VersionSwitchReview(original: $0.original, replacement: $0.replacement).canConfirm })
                 }
             }.padding(24).frame(width: 760, height: 560).interactiveDismissDisabled(busy)
+        }.task(id: refreshRevision) {
+            do {
+                let ids = try await store.restoredTransactions()
+                guard !Task.isCancelled else { return }
+                transactions = ids
+            } catch is CancellationError { }
+            catch { status = "候选版本列表读取失败；现有审阅未改变。" }
         }.onDisappear {
             preparation?.cancel()
             preparation = nil

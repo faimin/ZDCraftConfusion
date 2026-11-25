@@ -147,6 +147,7 @@ struct WorkbenchView: View {
     }
 
     private var recoveryPanel: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             Text("任务与恢复").font(.title2)
             if let job = model.lastJob {
@@ -156,10 +157,10 @@ struct WorkbenchView: View {
             Text("未恢复事务：\(model.transactions.count)")
             Text("候选应用前需单独审阅和确认。已有事务可查看范围并恢复；旧版缺少目录身份的日志保留备份，但拒绝自动恢复。批量失败可能部分提交，请先检查事务。")
                 .foregroundStyle(.secondary)
-            Button("刷新事务列表") { Task { await model.refreshRecovery() } }
+            Button("刷新历史、事务与候选版本") { Task { await model.refreshRecovery() } }
             Text("持久任务历史").font(.headline)
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                VStack(alignment: .leading, spacing: 6) {
                 TextField("工具过滤", text: Binding(
                     get: { model.historyQuery.toolID ?? "" },
                     set: { model.historyQuery = JobHistoryQuery(toolID: $0, status: model.historyQuery.status, projectLabel: model.historyQuery.projectLabel, limit: model.historyQuery.limit) }
@@ -182,7 +183,7 @@ struct WorkbenchView: View {
             if let historyError = model.historyError {
                 Text("历史读取失败：\(historyError)").foregroundStyle(.red).font(.caption)
             }
-            HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 Group {
                 if model.history.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -209,8 +210,11 @@ struct WorkbenchView: View {
                             }.buttonStyle(.plain)
                              .accessibilityLabel("\(job.projectLabel)，\(job.toolID)，\(job.status.rawValue)，\(job.updatedAt.formatted(date: .numeric, time: .shortened))")
                              .accessibilityAddTraits(model.selectedHistoryJob?.id == job.id ? .isSelected : [])
+                             .padding(4)
+                             .background(model.selectedHistoryJob?.id == job.id ? Color.accentColor.opacity(0.15) : Color.clear)
                             }
-                }.frame(maxHeight: 150)
+                 }
+                 }.frame(height: 150)
                 }
                 }
                 if let job = model.selectedHistoryJob {
@@ -226,13 +230,14 @@ struct WorkbenchView: View {
                     }.frame(maxWidth: 260, alignment: .leading)
                 }
             }
-            }
             Text("可恢复事务").font(.headline)
-            VersionSwitchView(store: model.changes)
+            VersionSwitchView(store: model.changes, refreshRevision: model.recoveryRevision,
+                didApply: { await model.refreshRecovery() })
             List(model.transactions, id: \.self) { id in
                 Button(id.uuidString) { Task { await model.selectRecovery(id) } }
                     .font(.system(.caption, design: .monospaced))
-            }
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(height: 160)
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

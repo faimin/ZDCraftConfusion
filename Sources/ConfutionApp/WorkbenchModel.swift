@@ -18,7 +18,6 @@ import ConfutionCore
         let status: JobStatus
         let updatedAt: Date
         let projectLabel: String
-        var projectRoot: URL? { nil }
         init(job: JobRecord) {
             id = job.id
             toolID = job.toolID
@@ -41,9 +40,10 @@ import ConfutionCore
     var loadingPreferences = false
     private let jobs: JobStore
     let changes: ChangeStore
+    var recoveryRevision = UUID()
+    private var historyRequest = UUID()
 
-    init() {
-        let base = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")
+    init(storageDirectory base: URL = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")) {
         jobs = JobStore(directory: base.appendingPathComponent("jobs"))
         changes = ChangeStore(storageDirectory: base.appendingPathComponent("transactions"))
         preferences = ProjectPreferencesStore(file: base.appendingPathComponent("project-preferences.json"))
@@ -64,29 +64,32 @@ import ConfutionCore
             job.updatedAt = Date()
             try await jobs.save(job)
             if lastJob?.id == job.id { lastJob = job }
-            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
+            await refreshHistory()
             logs.append(job.status == .succeeded ? .scanSucceeded : (job.status == .cancelled ? .scanCancelled : .scanFailed))
         } catch { logs.append(.scanFailed); errorMessage = error.localizedDescription }
     }
 
     func refreshRecovery() async {
+        defer { recoveryRevision = UUID() }
         do {
             transactions = try await changes.pendingTransactions()
-            historyError = nil
-            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
-            if lastJob == nil, let first = history.first { lastJob = try? await jobs.load(id: first.id) }
             let diagnostics = await changes.recoveryDiagnostics
-            let jobDiagnostics = await jobs.diagnostics
-            if !(diagnostics + jobDiagnostics).isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分记录无法读取：\n" + (diagnostics + jobDiagnostics).joined(separator: "\n") }
+            if !diagnostics.isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分事务记录无法读取。" }
         }
-        catch { historyError = error.localizedDescription; errorMessage = error.localizedDescription }
+        catch { transactions = []; errorMessage = "事务列表读取失败；未修改任何文件。" }
+        await refreshHistory()
     }
 
     func refreshHistory() async {
+        let request = UUID()
+        historyRequest = request
+        let query = historyQuery
         do {
-            historyError = nil
-            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
+            let records = try await jobs.history(query: query)
             let diagnostics = await jobs.diagnostics
+            guard historyRequest == request, historyQuery == query, !Task.isCancelled else { return }
+            historyError = nil
+            history = records.map(HistoryDetail.init(job:))
             if !diagnostics.isEmpty {
                 historyError = "部分历史记录无法读取：\n" + diagnostics.joined(separator: "\n")
                 logs.append(.recordsUnreadable)
@@ -97,16 +100,19 @@ import ConfutionCore
                 selectedHistoryJob = nil
             }
         } catch {
-            historyError = error.localizedDescription
+            guard historyRequest == request, historyQuery == query, !Task.isCancelled else { return }
+            history = []
+            selectedHistoryJob = nil
+            historyError = "历史读取失败：格式、版本、记录数量或访问权限不符合要求。"
         }
     }
 
     func selectHistoryJob(_ job: HistoryDetail?) {
-        guard let job, history.contains(where: { $0.id == job.id }) else {
+        guard let job, let current = history.first(where: { $0.id == job.id }) else {
             selectedHistoryJob = nil
             return
         }
-        selectedHistoryJob = job
+        selectedHistoryJob = current
     }
 
     func selectRecovery(_ id: UUID) async {

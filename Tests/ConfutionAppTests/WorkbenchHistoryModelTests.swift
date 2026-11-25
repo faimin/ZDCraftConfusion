@@ -4,8 +4,55 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct WorkbenchHistoryModelTests {
+    @Test func recoveryRefreshReconcilesSelectionAndKeepsCorruptionWarning() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let jobs = JobStore(directory: base.appendingPathComponent("jobs"))
+        let job = JobRecord(projectRoot: base.appendingPathComponent("project"), toolID: "scan", status: .succeeded)
+        try await jobs.save(job)
+        try Data("broken".utf8).write(to: base.appendingPathComponent("jobs/\(UUID()).json"))
+        let model = WorkbenchModel(storageDirectory: base)
+        await model.refreshHistory()
+        model.selectHistoryJob(model.history.first)
+        #expect(model.selectedHistoryJob?.id == job.id)
+        model.historyQuery = JobHistoryQuery(status: "failed")
+        await model.refreshRecovery()
+        #expect(model.history.isEmpty)
+        #expect(model.selectedHistoryJob == nil)
+        #expect(model.historyError != nil)
+    }
+
+    @Test func selectionUsesCurrentStoredMetadataRatherThanSuppliedCopy() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let model = WorkbenchModel(storageDirectory: base)
+        let job = JobRecord(projectRoot: base.appendingPathComponent("actual"), toolID: "scan")
+        let altered = JobRecord(id: job.id, projectRoot: base.appendingPathComponent("forged"), toolID: "different")
+        model.history = [.init(job: job)]
+        model.selectHistoryJob(.init(job: altered))
+        #expect(model.selectedHistoryJob?.projectLabel == "actual")
+        #expect(model.selectedHistoryJob?.toolID == "scan")
+    }
+
+    @Test func failedQueryClearsOldRowsAndSelectionWithoutLeakingStoragePath() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = JobStore(directory: base.appendingPathComponent("jobs"))
+        try await store.save(JobRecord(projectRoot: base.appendingPathComponent("fixture"), toolID: "scan"))
+        let model = WorkbenchModel(storageDirectory: base)
+        await model.refreshHistory()
+        model.selectHistoryJob(model.history.first)
+        model.historyQuery = JobHistoryQuery(limit: 0)
+        await model.refreshHistory()
+        #expect(model.history.isEmpty)
+        #expect(model.selectedHistoryJob == nil)
+        #expect(model.historyError != nil)
+        #expect(!(model.historyError ?? "").contains(base.path))
+    }
     @Test func historySelectionExposesOnlyMetadataAndRefreshesQuery() async throws {
-        let model = WorkbenchModel()
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let model = WorkbenchModel(storageDirectory: base)
         #expect(model.selectedHistoryJob == nil)
         model.historyQuery = JobHistoryQuery(toolID: "scan", status: "succeeded", projectLabel: "fixture", limit: 10)
         await model.refreshHistory()
@@ -15,7 +62,7 @@ import ConfutionCore
         model.selectHistoryJob(WorkbenchModel.HistoryDetail(job: job))
         #expect(model.selectedHistoryJob?.projectLabel == "project")
         #expect(model.selectedHistoryJob?.id == job.id)
-        #expect(model.selectedHistoryJob?.projectRoot == nil)
+        #expect(!String(describing: model.selectedHistoryJob).contains("/private/secret"))
     }
 
     @Test func selectionRejectsRecordOutsideCurrentHistory() {
