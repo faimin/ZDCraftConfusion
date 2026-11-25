@@ -12,6 +12,7 @@ This register prevents “all modules have an entry” from being confused with 
 - Flutter: dependency-bearing Flutter build/test and process-tree lifecycle acceptance; standalone Dart checks only.
 - Steganography: additional carrier scope and loader/real Pod/resource/GUIs. Existing PNG single/shards/encryption/resource restore remain supported, not hidden/detection-free claims.
 - Workbench: bounded metadata-only job history query/filter/detail and coordinated recovery/version refresh are implemented; latest regression passed (Core 247 + App 32 = 279), independent review found no important defects, and release package/ad-hoc signing/Info.plist checks passed. Full resumable job orchestration, all-module redacted logs/settings/accessibility/shortcut audit and GUI walkthrough remain.
+- Checkpoint browser: UUID-ordered 20-record pages now show project basename/model/progress/bytes; selection clears old authorization/candidates and only inspects. Full Core 247 + App 34 = 281 passed, expanded selection/pagination tests separately passed; release packaging and independent review passed. Async overlap/selection-versus-suspended-preparation handshake tests and native GUI remain unverified. This does not close staged/historical/multi-target resume or full job orchestration.
 
 ## External acceptance requirements (not silently authorized)
 - Real GGUF inference: explicit existing model/runtime selection; no whole-home/cache scan or model downloads. Fake CLI tests remain mocks.

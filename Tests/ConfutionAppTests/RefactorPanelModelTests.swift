@@ -4,6 +4,68 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct RefactorPanelModelTests {
+    @Test func checkpointBrowserPagesTwentyRecordsAndClearsInvalidPage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = directory.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data("struct A {}".utf8).write(to: project.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: project, options: .init())
+        let store = RefactorCheckpointStore(directory: directory.appendingPathComponent("checkpoints"))
+        for _ in 0..<21 {
+            _ = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: .init(providerID: UUID(), modelID: "fixture", templateVersion: "v1"))
+        }
+        let model = RefactorPanelModel(checkpointStore: store)
+        await model.refreshCheckpoints()
+        let first = Set(model.checkpointList.map(\.id))
+        #expect(first.count == 20)
+        await model.refreshCheckpoints(page: 1)
+        #expect(model.checkpointList.count == 1)
+        #expect(first.isDisjoint(with: Set(model.checkpointList.map(\.id))))
+        #expect(model.checkpointPage == 1)
+        await model.refreshCheckpoints(page: -1)
+        #expect(model.checkpointList.isEmpty)
+        #expect(!model.loadingCheckpoints)
+    }
+    @Test func refreshCheckpointsBuildsSanitizedProgressList() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = directory.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data("struct A {}".utf8).write(to: project.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: project, options: .init())
+        let provenance = CandidateProvenance(providerID: UUID(), modelID: "fixture", templateVersion: "v1")
+        let store = RefactorCheckpointStore(directory: directory.appendingPathComponent("checkpoints"))
+        let id = try await store.create(snapshot: snapshot, paths: ["A.swift"], provenance: provenance)
+        let model = RefactorPanelModel(checkpointStore: store)
+        await model.refreshCheckpoints()
+        #expect(model.checkpointList.map(\.id) == [id])
+        #expect(model.checkpointList.first?.projectLabel == "project")
+        #expect(model.checkpointList.first?.completedCount == 0)
+        #expect(model.checkpointList.first?.totalCount == 1)
+        #expect(!String(describing: model.checkpointList).contains(directory.path))
+        try Data("broken".utf8).write(to: directory.appendingPathComponent("checkpoints/\(UUID()).json"))
+        await model.refreshCheckpoints()
+        #expect(model.checkpointList.count == 1)
+        #expect(model.checkpointListStatus.contains("不可读取 1"))
+        let candidate = try RefactorCandidate.extract(output: "struct B {}", relativePath: "A.swift",
+            originalSHA256: snapshot.files[0].sha256, provenance: provenance)
+        model.candidates = [candidate]
+        model.syntaxResults["A.swift"] = .init(replacementSHA256: FileDigest.sha256(candidate.replacement.replacement), status: .passed)
+        let provider = ProviderConfiguration(name: "Fixture", kind: .lmStudio,
+            baseURL: URL(string: "http://localhost/v1")!, modelID: "fixture")
+        model.consent = try await RefactorConsentGate().prepare(snapshot: snapshot, paths: ["A.swift"], provider: provider)
+        #expect(model.consent != nil)
+        await model.selectCheckpoint(id)
+        #expect(model.resumeCheckpointText == id.uuidString)
+        #expect(model.checkpointSummary?.id == id)
+        #expect(model.consent == nil)
+        #expect(model.localConsent == nil)
+        #expect(model.candidates.isEmpty)
+        #expect(model.syntaxResults.isEmpty)
+        await model.selectCheckpoint(UUID())
+        #expect(model.resumeCheckpointText == id.uuidString)
+    }
     @Test func scopeValidationIsSeparateEvidenceAndResetClearsIt() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

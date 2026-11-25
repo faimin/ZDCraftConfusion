@@ -35,6 +35,19 @@ import ConfutionCore
     var resumeCheckpointText = ""
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
+    struct CheckpointRow: Identifiable, Sendable {
+        let id: UUID
+        let projectLabel: String
+        let modelID: String
+        let completedCount: Int
+        let totalCount: Int
+        let candidateBytes: Int
+    }
+    var checkpointList: [CheckpointRow] = []
+    var checkpointPage = 0
+    var checkpointListStatus = "仅浏览保存的元数据，不代表可以续作。"
+    var loadingCheckpoints = false
+    private var checkpointRefresh = UUID()
     var checkpointSummary: RefactorCheckpointSummary?
     var checkpointDeletion: RefactorCheckpointSummary?
     var isDeletingCheckpoint = false
@@ -83,9 +96,40 @@ import ConfutionCore
         } catch { status = "服务配置无法读取，请先检查 AI 模型页面。" }
     }
 
-    func refreshCheckpoints() async {
-        do { checkpointIDs = try await checkpointStore.identifiers() }
-        catch { status = "检查点列表无法读取或超过 1000 条；不会删除记录。" }
+    func refreshCheckpoints(page: Int = 0) async {
+        let request = UUID()
+        checkpointRefresh = request
+        loadingCheckpoints = true
+        defer { if checkpointRefresh == request { loadingCheckpoints = false } }
+        do {
+            guard page >= 0, page < 50 else { throw ProviderError.invalidConfiguration }
+            let ids = try await checkpointStore.identifiers()
+            let start = min(page * 20, ids.count)
+            var rows: [CheckpointRow] = []
+            var unreadable = 0
+            for id in ids.dropFirst(start).prefix(20) {
+                try Task.checkCancellation()
+                guard checkpointRefresh == request else { return }
+                do {
+                    let summary = try await checkpointStore.summary(id: id)
+                    rows.append(.init(id: id, projectLabel: summary.root.lastPathComponent,
+                        modelID: summary.provenance.modelID, completedCount: summary.completedCount,
+                        totalCount: summary.paths.count, candidateBytes: summary.candidateBytes))
+                } catch is CancellationError { throw CancellationError() }
+                catch { unreadable += 1 }
+            }
+            try Task.checkCancellation()
+            guard checkpointRefresh == request else { return }
+            checkpointIDs = ids
+            checkpointList = rows
+            checkpointPage = page
+            checkpointListStatus = "第 \(page + 1) 页 · 每页最多 20 条 · 本页不可读取 \(unreadable) 条。仅记录元数据，未验证可续作。"
+        } catch {
+            guard checkpointRefresh == request else { return }
+            checkpointIDs = []
+            checkpointList = []
+            checkpointListStatus = "检查点列表无法读取、已取消或超过 1000 条；不会删除记录。"
+        }
     }
 
     func inspectCheckpoint() async {
@@ -102,6 +146,14 @@ import ConfutionCore
         } catch {
             if checkpointInspection == request { status = "无法检查此记录：可能损坏、版本不支持或不可读取；未恢复、未发送。" }
         }
+    }
+
+    func selectCheckpoint(_ id: UUID) async {
+        guard !busy, !isApplying, !isDeletingCheckpoint, !loadingCheckpoints,
+              checkpointList.contains(where: { $0.id == id }) else { return }
+        reset()
+        resumeCheckpointText = id.uuidString
+        await inspectCheckpoint()
     }
 
     func prepareCheckpointDeletion() {
@@ -288,6 +340,8 @@ import ConfutionCore
 
     func reset() {
         guard !isApplying else { return }
+        checkpointRefresh = UUID()
+        loadingCheckpoints = false
         discardWeighted()
         if !isDeletingCheckpoint { checkpointDeletion = nil }
         checkpointInspection = UUID()

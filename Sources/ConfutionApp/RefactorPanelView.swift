@@ -37,7 +37,7 @@ struct RefactorPanelView: View {
             Toggle("保存逐文件检查点（生成代码以本地明文保存）", isOn: $model.saveCheckpoint).disabled(model.busy)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
-                Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy)
+                Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy || model.loadingCheckpoints)
                 Button("查看检查点详情") { Task { await model.inspectCheckpoint() } }.disabled(model.busy || model.resumeCheckpointText.isEmpty)
                 Menu("选择已有检查点") {
                     Button("不恢复（新建）") { model.resumeCheckpointText = "" }
@@ -45,6 +45,27 @@ struct RefactorPanelView: View {
                         Button(id.uuidString) { model.resumeCheckpointText = id.uuidString }
                     }
                 }.disabled(model.busy)
+            }
+            Text(model.checkpointListStatus).font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.checkpointList) { row in
+                        Button {
+                            Task { await model.selectCheckpoint(row.id) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(row.projectLabel) · \(row.modelID)")
+                                Text("已完成 \(row.completedCount)/\(row.totalCount) · 候选 \(row.candidateBytes) 字节 · \(row.id)").font(.caption)
+                            }
+                        }.disabled(model.busy || model.isApplying || model.loadingCheckpoints || model.isDeletingCheckpoint)
+                    }
+                }
+            }.frame(maxHeight: 120)
+            HStack {
+                Button("上一页检查点") { Task { await model.refreshCheckpoints(page: model.checkpointPage - 1) } }
+                    .disabled(model.checkpointPage == 0 || model.loadingCheckpoints || model.busy)
+                Button("下一页检查点") { Task { await model.refreshCheckpoints(page: model.checkpointPage + 1) } }
+                    .disabled((model.checkpointPage + 1) * 20 >= model.checkpointIDs.count || model.loadingCheckpoints || model.busy)
             }
             if let id = model.lastCheckpointID { Text("检查点：\(id)").font(.caption).textSelection(.enabled) }
             if let summary = model.checkpointSummary, summary.id == UUID(uuidString: model.resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) {
