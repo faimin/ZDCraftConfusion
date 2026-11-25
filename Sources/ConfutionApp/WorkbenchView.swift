@@ -158,12 +158,74 @@ struct WorkbenchView: View {
                 .foregroundStyle(.secondary)
             Button("刷新事务列表") { Task { await model.refreshRecovery() } }
             Text("持久任务历史").font(.headline)
-            List(model.history) { job in
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(job.projectRoot.lastPathComponent)
-                    Spacer()
-                    Text(job.status.rawValue).foregroundStyle(.secondary)
+                TextField("工具过滤", text: Binding(
+                    get: { model.historyQuery.toolID ?? "" },
+                    set: { model.historyQuery = JobHistoryQuery(toolID: $0, status: model.historyQuery.status, projectLabel: model.historyQuery.projectLabel, limit: model.historyQuery.limit) }
+                ))
+                TextField("状态过滤", text: Binding(
+                    get: { model.historyQuery.status ?? "" },
+                    set: { model.historyQuery = JobHistoryQuery(toolID: model.historyQuery.toolID, status: $0, projectLabel: model.historyQuery.projectLabel, limit: model.historyQuery.limit) }
+                ))
+                TextField("项目名过滤", text: Binding(
+                    get: { model.historyQuery.projectLabel ?? "" },
+                    set: { model.historyQuery = JobHistoryQuery(toolID: model.historyQuery.toolID, status: model.historyQuery.status, projectLabel: $0, limit: model.historyQuery.limit) }
+                ))
+                Button("应用筛选") { Task { await model.refreshHistory() } }
+                Button("清除") {
+                    model.historyQuery = JobHistoryQuery()
+                    Task { await model.refreshHistory() }
                 }
+                }
+            }
+            if let historyError = model.historyError {
+                Text("历史读取失败：\(historyError)").foregroundStyle(.red).font(.caption)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                Group {
+                if model.history.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("没有匹配的任务历史").foregroundStyle(.secondary)
+                        Button("清除历史筛选") {
+                            model.historyQuery = JobHistoryQuery()
+                            Task { await model.refreshHistory() }
+                        }
+                    }
+                } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.history) { job in
+                            Button {
+                                model.selectHistoryJob(job)
+                            } label: {
+                                HStack {
+                                    Text(job.projectLabel)
+                                    Spacer()
+                                    Text(job.toolID)
+                                    Text(job.status.rawValue).foregroundStyle(.secondary)
+                                    Text(job.updatedAt.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
+                             .accessibilityLabel("\(job.projectLabel)，\(job.toolID)，\(job.status.rawValue)，\(job.updatedAt.formatted(date: .numeric, time: .shortened))")
+                             .accessibilityAddTraits(model.selectedHistoryJob?.id == job.id ? .isSelected : [])
+                            }
+                }.frame(maxHeight: 150)
+                }
+                }
+                if let job = model.selectedHistoryJob {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("任务详情").font(.headline)
+                        Text("任务 ID：\(job.id.uuidString)").font(.caption.monospaced())
+                        Text("项目：\(job.projectLabel)")
+                        Text("工具：\(job.toolID)")
+                        Text("状态：\(job.status.rawValue)")
+                        Text(job.updatedAt.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                        Text("仅显示脱敏元数据；不会在此展示完整路径、源码或凭据。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: 260, alignment: .leading)
+                }
+            }
             }
             Text("可恢复事务").font(.headline)
             VersionSwitchView(store: model.changes)

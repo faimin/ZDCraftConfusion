@@ -11,7 +11,7 @@ This register prevents “all modules have an entry” from being confused with 
 - Git: index and fixed-commit filter/encoding/eol metadata reporting is implemented without executing drivers; historical/index divergence and nonexecution tests and full 270-test regression passed. Native historical-preview GUI acceptance remains pending. Complete configured-filter/LFS policy and full fixture coverage remain; never silently resolve/download LFS or execute repository filters.
 - Flutter: dependency-bearing Flutter build/test and process-tree lifecycle acceptance; standalone Dart checks only.
 - Steganography: additional carrier scope and loader/real Pod/resource/GUIs. Existing PNG single/shards/encryption/resource restore remain supported, not hidden/detection-free claims.
-- Workbench: full resumable job history, all-module redacted logs/settings/accessibility/shortcut audit and GUI walkthrough.
+- Workbench: bounded metadata-only job history query/filter/detail is implemented; final slice regression passed (Core 247 + App 29 = 276) and release package/ad-hoc signing/Info.plist checks passed. Full resumable job orchestration, all-module redacted logs/settings/accessibility/shortcut audit and GUI walkthrough remain.
 
 ## External acceptance requirements (not silently authorized)
 - Real GGUF inference: explicit existing model/runtime selection; no whole-home/cache scan or model downloads. Fake CLI tests remain mocks.

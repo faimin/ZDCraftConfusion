@@ -10,7 +10,25 @@ import ConfutionCore
     var logQuery = ""
     var filteredLogs: [WorkbenchLogEntry] { logs.filtered(level: logLevel, query: logQuery) }
     var lastJob: JobRecord?
-    var history: [JobRecord] = []
+    var history: [HistoryDetail] = []
+    var historyQuery = JobHistoryQuery()
+    struct HistoryDetail: Sendable, Equatable, Identifiable {
+        let id: UUID
+        let toolID: String
+        let status: JobStatus
+        let updatedAt: Date
+        let projectLabel: String
+        var projectRoot: URL? { nil }
+        init(job: JobRecord) {
+            id = job.id
+            toolID = job.toolID
+            status = job.status
+            updatedAt = job.updatedAt
+            projectLabel = job.projectRoot.lastPathComponent
+        }
+    }
+    var selectedHistoryJob: HistoryDetail?
+    var historyError: String?
     var transactions: [UUID] = []
     var errorMessage: String?
     var recoverySelection: TransactionSummary?
@@ -46,7 +64,7 @@ import ConfutionCore
             job.updatedAt = Date()
             try await jobs.save(job)
             if lastJob?.id == job.id { lastJob = job }
-            history = try await jobs.history()
+            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
             logs.append(job.status == .succeeded ? .scanSucceeded : (job.status == .cancelled ? .scanCancelled : .scanFailed))
         } catch { logs.append(.scanFailed); errorMessage = error.localizedDescription }
     }
@@ -54,13 +72,41 @@ import ConfutionCore
     func refreshRecovery() async {
         do {
             transactions = try await changes.pendingTransactions()
-            history = try await jobs.history()
-            if lastJob == nil { lastJob = history.first }
+            historyError = nil
+            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
+            if lastJob == nil, let first = history.first { lastJob = try? await jobs.load(id: first.id) }
             let diagnostics = await changes.recoveryDiagnostics
             let jobDiagnostics = await jobs.diagnostics
             if !(diagnostics + jobDiagnostics).isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分记录无法读取：\n" + (diagnostics + jobDiagnostics).joined(separator: "\n") }
         }
-        catch { errorMessage = error.localizedDescription }
+        catch { historyError = error.localizedDescription; errorMessage = error.localizedDescription }
+    }
+
+    func refreshHistory() async {
+        do {
+            historyError = nil
+            history = try await jobs.history(query: historyQuery).map(HistoryDetail.init(job:))
+            let diagnostics = await jobs.diagnostics
+            if !diagnostics.isEmpty {
+                historyError = "部分历史记录无法读取：\n" + diagnostics.joined(separator: "\n")
+                logs.append(.recordsUnreadable)
+            }
+            if let selected = selectedHistoryJob, let job = history.first(where: { $0.id == selected.id }) {
+                selectedHistoryJob = job
+            } else if selectedHistoryJob != nil {
+                selectedHistoryJob = nil
+            }
+        } catch {
+            historyError = error.localizedDescription
+        }
+    }
+
+    func selectHistoryJob(_ job: HistoryDetail?) {
+        guard let job, history.contains(where: { $0.id == job.id }) else {
+            selectedHistoryJob = nil
+            return
+        }
+        selectedHistoryJob = job
     }
 
     func selectRecovery(_ id: UUID) async {

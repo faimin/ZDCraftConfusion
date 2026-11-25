@@ -3,6 +3,30 @@ import Testing
 @testable import ConfutionCore
 
 struct JobStoreTests {
+    @Test func historyQueryFiltersNormalizesAndSortsDeterministically() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let root = directory.url
+        let older = JobRecord(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, projectRoot: root.appendingPathComponent("Project"), toolID: "scan", status: .succeeded, updatedAt: Date(timeIntervalSince1970: 10))
+        let newer = JobRecord(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, projectRoot: root.appendingPathComponent("project"), toolID: "SCAN", status: .failed, updatedAt: Date(timeIntervalSince1970: 20))
+        try await JobStore(directory: directory.url).save(older)
+        try await JobStore(directory: directory.url).save(newer)
+        let query = JobHistoryQuery(toolID: " scan ", status: "FAILED", projectLabel: " PROJECT ", limit: 10)
+        let result = try await JobStore(directory: directory.url).history(query: query)
+        #expect(result.map(\.id) == [newer.id])
+    }
+
+    @Test func historyQueryRejectsInvalidLimitsAndBoundsResults() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let store = JobStore(directory: directory.url)
+        for index in 0..<3 {
+            try await store.save(JobRecord(projectRoot: directory.url, toolID: "tool-\(index)", updatedAt: Date(timeIntervalSince1970: TimeInterval(index))))
+        }
+        #expect(try await store.history(query: JobHistoryQuery(limit: 2)).count == 2)
+        await #expect(throws: (any Error).self) { try await store.history(query: JobHistoryQuery(limit: 0)) }
+        await #expect(throws: (any Error).self) { try await store.history(query: JobHistoryQuery(limit: 1001)) }
+    }
     @Test func historyRefusesMoreThanOneThousandCandidateRecords() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

@@ -10,6 +10,30 @@ public enum StorageError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct JobHistoryQuery: Sendable, Equatable {
+    public let toolID: String?
+    public let status: String?
+    public let projectLabel: String?
+    public let limit: Int
+
+    public init(toolID: String? = nil, status: String? = nil, projectLabel: String? = nil, limit: Int = 1000) {
+        self.toolID = toolID
+        self.status = status
+        self.projectLabel = projectLabel
+        self.limit = limit
+    }
+
+    var normalizedToolID: String? { Self.normalize(toolID) }
+    var normalizedStatus: String? { Self.normalize(status) }
+    var normalizedProjectLabel: String? { Self.normalize(projectLabel) }
+
+    private static func normalize(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized.isEmpty ? nil : normalized
+    }
+}
+
 public actor JobStore {
     private struct Envelope: Codable {
         var schemaVersion = 1
@@ -55,6 +79,11 @@ public actor JobStore {
     }
 
     public func history() throws -> [JobRecord] {
+        try history(query: .init())
+    }
+
+    public func history(query: JobHistoryQuery) throws -> [JobRecord] {
+        guard (1...1000).contains(query.limit) else { throw CocoaError(.fileReadTooLarge) }
         diagnostics = []
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         var records: [JobRecord] = []
@@ -65,10 +94,16 @@ public actor JobStore {
             guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
             candidates += 1
             guard candidates <= 1000 else { throw CocoaError(.fileReadTooLarge) }
-            do { records.append(try load(id: id)) }
+            do {
+                let record = try load(id: id)
+                let matchesTool = query.normalizedToolID.map { record.toolID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == $0 } ?? true
+                let matchesStatus = query.normalizedStatus.map { record.status.rawValue.lowercased() == $0 } ?? true
+                let matchesProject = query.normalizedProjectLabel.map { record.projectRoot.lastPathComponent.lowercased() == $0 } ?? true
+                if matchesTool && matchesStatus && matchesProject { records.append(record) }
+            }
             catch is CancellationError { throw CancellationError() }
             catch { diagnostics.append("\(id): 记录损坏、版本不支持或不可读取。") }
         }
-        return records.sorted { $0.updatedAt == $1.updatedAt ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt }
+        return records.sorted { $0.updatedAt == $1.updatedAt ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt }.prefix(query.limit).map { $0 }
     }
 }
