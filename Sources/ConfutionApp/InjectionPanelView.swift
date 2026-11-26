@@ -9,6 +9,9 @@ struct InjectionPanelView: View {
     @State private var complexity = 2
     @State private var percent = 100
     @State private var excludedPrefix = ""
+    @State private var includedPatterns = ""
+    @State private var excludedPatterns = ""
+    @State private var planError = ""
     @State private var plannedPaths: [String] = []
     @State private var includeObjectiveC = false
     @State private var acceptsRisk = false
@@ -39,18 +42,32 @@ struct InjectionPanelView: View {
             Stepper("复杂度：\(complexity) 个生成单元", value: $complexity, in: 1...16)
             Stepper("计划比例：\(percent)%（向上取整）", value: $percent, in: 0...100, step: 5)
             TextField("排除路径前缀（可选，如 Generated/）", text: $excludedPrefix)
+            TextField("包含路径模式（每行一个；留空不限）", text: $includedPatterns, axis: .vertical)
+                .lineLimit(1...3)
+            TextField("排除路径模式（每行一个；排除优先）", text: $excludedPatterns, axis: .vertical)
+                .lineLimit(1...3)
+            Text("仅过滤比例计划；区分大小写。*／? 不跨目录，** 独占一段匹配零或多层目录，如 Sources/**/*.swift。最多合计 64 条，每条 256 UTF-8 字节。不影响上方单文件选择。")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("生成比例计划") {
                     if let value = UInt64(seed) {
-                        plannedPaths = (try? SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath),
-                            percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix],
-                            includeObjectiveC: includeObjectiveC)) ?? []
+                        do {
+                            plannedPaths = try SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath),
+                                percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix],
+                                includeObjectiveC: includeObjectiveC, includingPatterns: patterns(includedPatterns),
+                                excludingPatterns: patterns(excludedPatterns))
+                            planError = ""
+                        } catch {
+                            plannedPaths = []
+                            planError = "计划未生成：检查路径模式语法、条数、长度与匹配工作量限额；未修改项目。"
+                        }
                     }
                 }.disabled(UInt64(seed) == nil || model.busy)
                 Menu("计划文件（\(plannedPaths.count)）") {
                     ForEach(plannedPaths, id: \.self) { item in Button(item) { path = item } }
                 }.disabled(plannedPaths.isEmpty)
             }
+            if !planError.isEmpty { Text(planError).font(.caption).foregroundStyle(.red) }
             Text("比例计划可生成最多 32 文件的批量候选；必须审阅并显式确认才会备份应用。").font(.caption)
             HStack {
                 Button("生成计划内全部候选") {
@@ -95,6 +112,8 @@ struct InjectionPanelView: View {
         .onChange(of: seed) { _, _ in plannedPaths = [] }
         .onChange(of: percent) { _, _ in plannedPaths = [] }
         .onChange(of: excludedPrefix) { _, _ in plannedPaths = [] }
+        .onChange(of: includedPatterns) { _, _ in plannedPaths = []; planError = "" }
+        .onChange(of: excludedPatterns) { _, _ in plannedPaths = []; planError = "" }
         .onChange(of: includeObjectiveC) { _, _ in plannedPaths = [] }
         .onChange(of: model.useMethodBody) { _, _ in plannedPaths = []; includeObjectiveC = false }
         .sheet(item: $review.applicationApproval, onDismiss: { review.discardApplication() }) { approval in
@@ -124,5 +143,9 @@ struct InjectionPanelView: View {
     private func renderDiff(_ preview: ChangePreview) -> String {
         if case .text(let text) = try? SourceTextDiff.render(original: preview.original, target: preview.replacement) { return text }
         return "Diff 无法显示"
+    }
+
+    private func patterns(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines).filter { !$0.isEmpty }
     }
 }

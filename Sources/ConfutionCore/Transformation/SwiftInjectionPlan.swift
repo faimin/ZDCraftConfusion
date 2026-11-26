@@ -4,15 +4,20 @@ import Foundation
 /// Plans contain no write permissions. Every selected file still requires independent review.
 public enum SwiftInjectionPlan {
     public static func select(paths: [String], percent: Int, seed: UInt64,
-                              excludingPrefixes: [String] = [], includeObjectiveC: Bool = false) throws -> [String] {
+                               excludingPrefixes: [String] = [], includeObjectiveC: Bool = false,
+                               includingPatterns: [String] = [], excludingPatterns: [String] = []) throws -> [String] {
         guard paths.count <= 20_000, (0...100).contains(percent), excludingPrefixes.count <= 100,
               excludingPrefixes.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 }),
               paths.allSatisfy({ path in
                   !path.hasPrefix("/") && !path.contains("\0") && path.utf8.count <= 4096 &&
                   path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
               }) else { throw SwiftInjectionError.unsupportedInput }
-        let eligible = Set(paths).filter { path in
-            (path.hasSuffix(".swift") || (includeObjectiveC && path.hasSuffix(".m"))) && !excludingPrefixes.contains(where: { path.hasPrefix($0) })
+        var filter = try InjectionPathFilter(including: includingPatterns, excluding: excludingPatterns)
+        var eligible: [String] = []
+        for path in Set(paths).sorted() {
+            guard path.hasSuffix(".swift") || (includeObjectiveC && path.hasSuffix(".m")),
+                  !excludingPrefixes.contains(where: { path.hasPrefix($0) }) else { continue }
+            if try filter.accepts(path) { eligible.append(path) }
         }
         let scored: [(path: String, digest: String)] = eligible.map { path in
             (path: path, digest: FileDigest.sha256(Data("\(seed):\(path)".utf8)))
