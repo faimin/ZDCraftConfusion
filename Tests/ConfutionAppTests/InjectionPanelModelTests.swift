@@ -4,6 +4,53 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct InjectionPanelModelTests {
+    @Test func multilineSymbolInclusionsReachEveryBatchFileWithoutWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = Data("@interface A\n+ (int)answer;\n+ (int)keep;\n@end\n@implementation A\n+ (int)answer { return 42; }\n+ (int)keep { return 9; }\n@end\n".utf8)
+        for name in ["A.m", "B.m"] { try source.write(to: root.appendingPathComponent(name)) }
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let model = InjectionPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
+        model.useMethodBody = true
+        model.includingSymbols = "answer\r\nkeep\n"
+        model.excludingSymbols = "keep"
+        await model.generateBatch(snapshot: snapshot, paths: ["B.m", "A.m"], seed: 42, complexity: 1)
+        #expect(model.review.candidates.count == 2)
+        for candidate in model.review.candidates {
+            let text = String(decoding: candidate.replacement.replacement, as: UTF8.self)
+            #expect(text.components(separatedBy: "\nif (0) {").count == 2)
+            #expect(text.contains("+ (int)keep { return 9; }"))
+            #expect(try Data(contentsOf: root.appendingPathComponent(candidate.replacement.relativePath)) == source)
+        }
+    }
+
+    @Test func symbolFiltersReachBodyGenerationAndInvalidateOldReview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = Data("@interface A\n+ (int)answer;\n+ (int)keep;\n@end\n@implementation A\n+ (int)answer { return 42; }\n+ (int)keep { return 9; }\n@end\n".utf8)
+        let file = root.appendingPathComponent("A.m")
+        try source.write(to: file)
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let model = InjectionPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
+        model.useMethodBody = true
+        model.excludingSymbols = "keep"
+        await model.generate(snapshot: snapshot, path: "A.m", seed: 42, complexity: 1)
+        let candidate = try #require(model.review.candidates.first)
+        #expect(String(decoding: candidate.replacement.replacement, as: UTF8.self).contains("+ (int)keep { return 9; }"))
+        model.includingSymbols = "missing"
+        #expect(model.review.candidates.isEmpty)
+        #expect(model.review.preview == nil)
+        #expect(model.status == "配置已改变；旧候选已清除，请重新生成。")
+        await model.generate(snapshot: snapshot, path: "A.m", seed: 42, complexity: 1)
+        #expect(model.review.candidates.isEmpty)
+        model.useMethodBody = false
+        await model.generate(snapshot: snapshot, path: "A.m", seed: 42, complexity: 1)
+        #expect(model.review.candidates.isEmpty)
+        #expect(try Data(contentsOf: file) == source)
+    }
+
     @Test func objectiveCBodyModePublishesReviewWithoutWriting() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -8,7 +8,9 @@ import ConfutionCore
     private let ocEngine = ObjectiveCInjection()
     private let bodyEngine = SwiftBodyInjection()
     private let ocBodyEngine = ObjectiveCBodyInjection()
-    var useMethodBody = false
+    var useMethodBody = false { didSet { if oldValue != useMethodBody { configurationChanged() } } }
+    var includingSymbols = "" { didSet { if oldValue != includingSymbols { configurationChanged() } } }
+    var excludingSymbols = "" { didSet { if oldValue != excludingSymbols { configurationChanged() } } }
     private var generation: Task<RefactorCandidate, Error>?
     private var batchGeneration: Task<[RefactorCandidate], Error>?
     private var revision = UUID()
@@ -45,6 +47,11 @@ import ConfutionCore
         } catch {
             if revision == current { status = "生成取消或失败：检查文件快照、语法、重复标记和限额；未修改项目。" }
         }
+    }
+
+    private func configurationChanged() {
+        reset()
+        status = "配置已改变；旧候选已清除，请重新生成。"
     }
 
     func reset() {
@@ -94,14 +101,19 @@ import ConfutionCore
     }
 
     private func generateCandidate(snapshot: ProjectSnapshot, path: String, seed: UInt64, complexity: Int) async throws -> RefactorCandidate {
+        let includes = includingSymbols.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        let excludes = excludingSymbols.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        guard useMethodBody || (includes.isEmpty && excludes.isEmpty) else { throw SwiftInjectionError.unsupportedInput }
         if path.hasSuffix(".m") {
             if useMethodBody {
-                return try await ocBodyEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
+                return try await ocBodyEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity,
+                    includingSymbols: includes, excludingSymbols: excludes)
             }
             return try await ocEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
         }
         if useMethodBody {
-            return try await bodyEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
+            return try await bodyEngine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity,
+                includingSymbols: includes, excludingSymbols: excludes)
         }
         return try await engine.generate(snapshot: snapshot, path: path, seed: seed, complexity: complexity)
     }

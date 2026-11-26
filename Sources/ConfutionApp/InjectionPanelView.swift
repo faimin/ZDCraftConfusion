@@ -24,6 +24,7 @@ struct InjectionPanelView: View {
 
     var body: some View {
         @Bindable var review = model.review
+        @Bindable var configuration = model
         VStack(alignment: .leading, spacing: 12) {
             Text("Swift／OC 代码注入").font(.title2)
             Text("默认文件末尾追加未调用声明；方法体模式使用编译器定位：Swift 显式 return 体内插入未调用局部函数，OC 体内插入不执行的无副作用块。保留原始字节但改变行号诊断。OC 仅自包含 .m，不支持预处理/依赖。无工程行为或防检测保证；重复标记保守拒绝。")
@@ -37,6 +38,12 @@ struct InjectionPanelView: View {
             TextField("可复现 seed（UInt64）", text: $seed)
             Toggle("方法体内插入（Swift 显式 return／OC 不执行块）", isOn: $model.useMethodBody)
                 .disabled(model.busy)
+            TextField("包含方法名／完整 selector（每行一个，留空不限）", text: $configuration.includingSymbols, axis: .vertical)
+                .lineLimit(1...3).disabled(model.busy)
+            TextField("排除方法名／完整 selector（每行一个，排除优先）", text: $configuration.excludingSymbols, axis: .vertical)
+                .lineLimit(1...3).disabled(model.busy)
+            Text("仅方法体模式；区分大小写、精确匹配，不支持通配符。Swift 使用基础方法名，OC 使用完整 selector（如 send:to:）。同名重载和不同 owner 共用规则；排除外层不会排除名称不同的嵌套函数。最多合计 64 条，每条 256 UTF-8 字节。填写后不能使用末尾追加模式。")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("比例计划包含 Objective-C .m", isOn: $includeObjectiveC)
                 .disabled(model.busy)
             Stepper("复杂度：\(complexity) 个生成单元", value: $complexity, in: 1...16)

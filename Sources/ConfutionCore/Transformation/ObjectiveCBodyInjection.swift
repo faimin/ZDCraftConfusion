@@ -5,16 +5,20 @@ import Foundation
 public actor ObjectiveCBodyInjection {
     public init() {}
 
-    public func generate(snapshot: ProjectSnapshot, path: String, seed: UInt64, complexity: Int) async throws -> RefactorCandidate {
+    public func generate(snapshot: ProjectSnapshot, path: String, seed: UInt64, complexity: Int,
+                         includingSymbols: [String] = [], excludingSymbols: [String] = []) async throws -> RefactorCandidate {
         guard let file = snapshot.files.first(where: { $0.relativePath == path }) else { throw SwiftInjectionError.unsupportedInput }
         let url = try ChangeValidator.file(root: snapshot.root, relativePath: path)
         let data = try StegoResourceLoader.readRegularFile(from: url, maxBytes: 1_000_000)
         guard FileDigest.sha256(data) == file.sha256 else { throw ChangeError.conflict(path) }
-        return try await generate(source: data, relativePath: path, seed: seed, complexity: complexity)
+        return try await generate(source: data, relativePath: path, seed: seed, complexity: complexity,
+                                  includingSymbols: includingSymbols, excludingSymbols: excludingSymbols)
     }
 
-    public func generate(source: Data, relativePath: String, seed: UInt64, complexity: Int) async throws -> RefactorCandidate {
+    public func generate(source: Data, relativePath: String, seed: UInt64, complexity: Int,
+                         includingSymbols: [String] = [], excludingSymbols: [String] = []) async throws -> RefactorCandidate {
         try Task.checkCancellation()
+        let filter = try InjectionSymbolFilter(including: includingSymbols, excluding: excludingSymbols)
         guard source.count <= 1_000_000, (1...16).contains(complexity), relativePath.hasSuffix(".m"),
               !relativePath.hasPrefix("/"), !relativePath.contains("\0"),
               !relativePath.split(separator: "/", omittingEmptySubsequences: false).contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
@@ -43,7 +47,8 @@ public actor ObjectiveCBodyInjection {
         func visit(_ node: [String: Any]) throws {
             try Task.checkCancellation()
             let children = node["inner"] as? [[String: Any]] ?? []
-            if node["kind"] as? String == "ObjCMethodDecl", node["isImplicit"] as? Bool != true {
+            if node["kind"] as? String == "ObjCMethodDecl", node["isImplicit"] as? Bool != true,
+               let name = node["name"] as? String, filter.accepts(name) {
                 for body in children where body["kind"] as? String == "CompoundStmt" {
                     guard let range = body["range"] as? [String: Any],
                           let begin = range["begin"] as? [String: Any], let end = range["end"] as? [String: Any],
