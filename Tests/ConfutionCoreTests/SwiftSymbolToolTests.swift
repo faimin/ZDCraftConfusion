@@ -3,6 +3,65 @@ import Testing
 @testable import ConfutionCore
 
 @Suite(.serialized) struct SwiftSymbolToolTests {
+    @Test func sameSpellingNonMethodReferenceStillBlocksOverloadMapping() async throws {
+        let project = try TestDirectory()
+        defer { project.remove() }
+        try project.write("A.swift", "struct A { func answer(_ x: Int) -> Int { x }; func answer(_ x: Bool) -> Int { 1 } }\nfunc use() -> Int { let answer = 42; return answer }\n")
+        let snapshot = try await ProjectScanner().scan(root: project.url)
+        await #expect(throws: SwiftSymbolError.ambiguousReference) {
+            try await SwiftSymbolTool().generate(snapshot: snapshot, kind: .methods, prefix: "cf_")
+        }
+    }
+
+    @Test func overloadsAndSameNamesInDifferentScopesUseDistinctCompilerIdentities() async throws {
+        let project = try TestDirectory(), harness = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); harness.remove(); storage.remove() }
+        try project.write("A.swift", """
+        struct First {
+            func answer(_ value: Int) -> Int { value + 1 }
+            func answer(_ value: Bool) -> Int { value ? 40 : 0 }
+        }
+        struct Second { func answer(_ value: Int) -> Int { value + 2 } }
+        """)
+        try project.write("B.swift", "func use() -> Int { First().answer(true) + First().answer(0) + Second().answer(-1) }\n")
+        let snapshot = try await ProjectScanner().scan(root: project.url)
+        let main = try harness.write("main.swift", "print(use())\n")
+        let binary = harness.url.appendingPathComponent("program")
+        func output() async throws -> Data {
+            let result = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+                arguments: ["swiftc"] + snapshot.files.map { project.url.appendingPathComponent($0.relativePath).path } + [main.path, "-o", binary.path],
+                directory: harness.url, timeout: .seconds(90))
+            #expect(result.exitCode == 0)
+            let execution = try await OwnedProcessRunner.run(executable: binary, arguments: [], directory: harness.url)
+            #expect(execution.exitCode == 0)
+            return execution.output
+        }
+        #expect(try await output() == Data("42\n".utf8))
+        let tool = SwiftSymbolTool()
+        let result = try await tool.generate(snapshot: snapshot, kind: .methods, prefix: "cf_")
+        let overloads = result.mapping.entries.filter { $0.original == "answer" }
+        #expect(overloads.count == 3)
+        #expect(Set(overloads.map(\.usr)).count == 3)
+        #expect(Set(overloads.map(\.replacement)).count == 3)
+        let reused = try await tool.generate(snapshot: snapshot, kind: .methods, prefix: "unused_", mappingJSON: result.mapping.json())
+        #expect(reused.candidates.map(\.replacement.replacement) == result.candidates.map(\.replacement.replacement))
+        let duplicateNames = SwiftSymbolMapping(schemaVersion: 1, kind: .methods, scopeSHA256: result.mapping.scopeSHA256,
+            entries: result.mapping.entries.map { .init(usr: $0.usr, original: $0.original, replacement: "cf_duplicate") })
+        await #expect(throws: SwiftSymbolError.invalidMapping) {
+            try await tool.generate(snapshot: snapshot, kind: .methods, prefix: "cf_", mappingJSON: duplicateNames.json())
+        }
+        // Keep the external synthetic harness entry point unchanged.
+        let entry = try #require(result.mapping.entries.first { $0.original == "use" })
+        try Data("print(\(entry.replacement)())\n".utf8).write(to: main)
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(.init(projectRoot: project.url, replacements: result.candidates.map(\.replacement)))
+        #expect(try await output() == Data("42\n".utf8))
+        try await store.restore(transactionID: id)
+        for file in snapshot.files {
+            #expect(FileDigest.sha256(try Data(contentsOf: project.url.appendingPathComponent(file.relativePath))) == file.sha256)
+        }
+    }
+
     @Test func synthesizedProtocolWitnessesMustNotBeRenamed() async throws {
         let project = try TestDirectory()
         defer { project.remove() }

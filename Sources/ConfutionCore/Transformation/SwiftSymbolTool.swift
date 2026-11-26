@@ -114,7 +114,7 @@ public actor SwiftSymbolTool {
             }
         }
         guard !declarations.isEmpty, declarations.count <= 500,
-              Set(declarations.map(\.name)).count == declarations.count,
+              kind == .methods || Set(declarations.map(\.name)).count == declarations.count,
               Set(declarations.map(\.usr)).count == declarations.count else { throw SwiftSymbolError.unsupported }
         let allNames = Set(tokens.flatMap { $0.map(\.text) })
         let entries: [SwiftSymbolMapping.Entry]

@@ -19,7 +19,7 @@ struct SwiftSymbolPanelView: View {
                 Toggle("Objective-C 多参数 selector（Clang；单个自包含 .m）", isOn: $model.useObjectiveC)
                     .disabled(model.busy)
             }
-            Text("使用编译器 AST/USR 解析引用。当前仅独立标准库模块，最多 32 文件/4 MiB；拒绝 imports、宏、动态/协议/公开接口、重载同名和无法确认的引用。方法保留参数标签。不是 OC 或通用工程重命名。")
+            Text("使用编译器 AST/USR 解析引用，以独立符号身份区分方法重载及不同作用域同名。当前仅独立标准库模块，最多 32 文件/4 MiB；拒绝 imports、宏、动态/协议/公开接口和无法确认的引用。方法保留参数标签。不是通用工程重命名。")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("生成前缀（ASCII 标识符）", text: $model.prefix)
             Toggle("复用下方映射（绑定原范围哈希）", isOn: $model.reuseMapping)
