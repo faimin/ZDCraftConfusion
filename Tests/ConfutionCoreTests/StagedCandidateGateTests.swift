@@ -19,6 +19,31 @@ private actor IndexEchoBackend: ModelBackend {
 }
 
 struct StagedCandidateGateTests {
+    @Test func conversionMetadataIsBoundToReviewedConsentAndNeverExecutesDrivers() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try await git(["init", "-q"], root: directory.url)
+        try directory.write("A.swift", "struct Raw {}")
+        try directory.write(".gitattributes", "*.swift filter=fixture eol=lf\n")
+        try await git(["add", "."], root: directory.url)
+        try await git(["config", "filter.fixture.clean", "touch EXECUTED; cat"], root: directory.url)
+        let gate = StagedCandidateGate()
+        let approval = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        #expect(approval.attributes.filter == "fixture")
+        #expect(approval.attributes.endOfLine == "lf")
+        try directory.write(".gitattributes", "*.swift filter=other eol=crlf\n")
+        try await git(["add", "--", ".gitattributes"], root: directory.url)
+        let backend = IndexEchoBackend()
+        await #expect(throws: ProviderError.invalidConfiguration) {
+            try await gate.confirm(id: approval.id, backend: backend)
+        }
+        #expect(await backend.inputs.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.url.appendingPathComponent("EXECUTED").path))
+        let fresh = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
+        #expect(fresh.attributes.filter == "other")
+        _ = try await gate.confirm(id: fresh.id, backend: backend)
+        #expect(await backend.inputs == ["struct Raw {}"])
+    }
     @Test func lfsPointerCannotBeApprovedAsSource() async throws {
         let pointer = Data("version https://git-lfs.github.com/spec/v1\noid sha256:\(String(repeating: "a", count: 64))\nsize 123\n".utf8)
         let gate = StagedCandidateGate(read: { _, path in
@@ -33,14 +58,17 @@ struct StagedCandidateGateTests {
         defer { directory.remove() }
         try await git(["init", "-q"], root: directory.url)
         try directory.write("A.swift", "struct Historical {}")
+        try directory.write(".gitattributes", "*.swift filter=historical\n")
         try await git(["add", "."], root: directory.url)
         try await git(["-c", "user.name=Fixture", "-c", "user.email=f@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture", "--no-gpg-sign"], root: directory.url)
         let commit = try await GitCommitReader().resolve(root: directory.url, revision: "HEAD")
         try directory.write("A.swift", "struct CurrentSecret {}")
+        try directory.write(".gitattributes", "*.swift filter=current\n")
         try await git(["add", "."], root: directory.url)
         let gate = StagedCandidateGate(commitID: commit)
         let consent = try await gate.prepare(root: directory.url, relativePath: "A.swift", provider: provider)
         #expect(consent.commitID == commit)
+        #expect(consent.attributes.filter == "historical")
         let backend = IndexEchoBackend()
         let candidate = try await gate.confirm(id: consent.id, backend: backend)
         #expect(await backend.inputs == ["struct Historical {}"])

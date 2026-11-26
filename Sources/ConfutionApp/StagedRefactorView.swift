@@ -58,6 +58,10 @@ struct StagedRefactorView: View {
                 Text("Blob 对象：\(consent.objectID)").textSelection(.enabled)
                 Text("端点：\(consent.provider.baseURL.absoluteString)").textSelection(.enabled)
                 Text("模型：\(consent.provider.modelID)")
+                Text("原始 Git blob；filter：\(consent.attributes.filter) · encoding：\(consent.attributes.workingTreeEncoding) · eol：\(consent.attributes.endOfLine)")
+                    .font(.caption).textSelection(.enabled)
+                Text("不会执行 clean/smudge/textconv 或解析、下载 LFS 内容；原始 blob 不等于工作树转换后的文本。确认前会复核上述属性，变化则阻断发送。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("发送的是所选\(sourceLabel)版本全文，不使用工作树文本，可能产生费用。执行前重读所选对象；暂存源变化会阻断执行，提交源固定为上述提交 ID。仅生成未验证候选，不写入索引或工作树；此入口暂不自动重试、不支持本机文件模型。")
                 code("将发送的\(sourceLabel)文本", consent.original)
                 HStack {

@@ -6,7 +6,7 @@ public struct GitIndexBlob: Sendable {
     public let data: Data
 }
 
-public struct GitIndexAttributes: Sendable {
+public struct GitIndexAttributes: Sendable, Equatable {
     public let filter: String
     public let workingTreeEncoding: String
     public let endOfLine: String
