@@ -16,11 +16,11 @@ public struct FlutterProjectValidationResult: Sendable {
 /// Runs explicitly selected Flutter checks against a private, bounded copy of
 /// the approved snapshot. It never runs pub get, uses the source project as cwd,
 /// or writes dependencies/build products into the user's project.
-public actor FlutterProjectValidator {
+actor FlutterProjectValidator {
     private let executable: URL
     public init(executable: URL) { self.executable = executable }
 
-    public func validate(_ project: FlutterProject, checks: Set<FlutterProjectCheck>, candidates: [RefactorCandidate] = []) async throws -> FlutterProjectValidationResult {
+    func validate(_ project: FlutterProject, checks: Set<FlutterProjectCheck>, candidates: [RefactorCandidate] = [], beforeExecution: (@Sendable () throws -> Void)? = nil) async throws -> FlutterProjectValidationResult {
         try Task.checkCancellation()
         guard try project.manifestIsCurrent() else { throw ChangeError.conflict("pubspec.yaml") }
         let overlays = try validatedOverlays(candidates, project: project)
@@ -44,7 +44,10 @@ public actor FlutterProjectValidator {
                            "PUB_CACHE": directory.appendingPathComponent("pub-cache").path]
         var analyze: FlutterProjectCheckStatus = .notRequested
         var test: FlutterProjectCheckStatus = .notRequested
-        if checks.contains(.analyze) { analyze = try await run(["analyze", "--no-pub"], directory: directory, environment: environment) }
+        if checks.contains(.analyze) {
+            try beforeExecution?()
+            analyze = try await run(["analyze", "--no-pub"], directory: directory, environment: environment)
+        }
         if checks.contains(.test) {
             let testDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("ConfutionFlutterTest-\(UUID())")
             try FileManager.default.createDirectory(at: testDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -54,6 +57,7 @@ public actor FlutterProjectValidator {
             testEnvironment["HOME"] = testDirectory.path
             testEnvironment["TMPDIR"] = testDirectory.path
             testEnvironment["PUB_CACHE"] = testDirectory.appendingPathComponent("pub-cache").path
+            try beforeExecution?()
             test = try await run(["test", "--no-pub"], directory: testDirectory, environment: testEnvironment)
         }
         return result(analyze, test)

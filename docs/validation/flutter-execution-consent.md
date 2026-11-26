@@ -1,0 +1,13 @@
+# Flutter trusted-execution consent
+
+Core-only one-shot prepare/confirm/discard gate binds exact project input hashes, candidate overlays, requested checks and runtime metadata. Preparation uses the validator with no checks to perform bounded read-only preflight/private copying, never executes the runtime. Confirm consumes matching approval before acknowledgement/preflight; rejected acknowledgement cannot be replayed. Changed runtime/source refuse. The previous validator is now internal, leaving the gate as the public execution API.
+
+Runtime preflight checks resolved path, regular-file status, executable permission, device/inode/size/mtime before and after prepare and immediately before each command. This is metadata identity, not content authentication or SDK/interpreter/dependency attestation, and is not hostile-race protection. Actor preparation tokens reject superseded suspended preparation.
+
+Evidence so far: missing gate API RED compile failure observed; initial 2 focused tests passed for no-execution preparation, explicit acknowledgement/single-use/replacement/discard/replay and runtime/source mutation refusal. Same-content root replacement regression reproduced RED, then resolved root/device/inode identity was captured and rechecked alongside runtime identity. All 3 focused tests now pass. Full regression, independent review and package verification pending. Existing unrelated WorkbenchSessionTests.swift:52 unused JobStatus warning observed.
+
+No real Flutter invoked. Native UI remains closed. Trusted runtime/tests can network/download/write outside copies; --no-pub is not offline or sandbox enforcement. Direct-child-only process ownership remains unchanged: no descendant cleanup or complete lifecycle claim. Discard does not cancel an already consumed execution; callers must cancel its task.
+
+Independent read-only review found no actionable high/medium defect. Verification gaps remain: deterministic overlapping-prepare/confirm handshakes, runtime/root mutation during preparation, and root mutation between analyze/test have not been exercised. Static checks cover these boundaries but tests do not yet establish them.
+
+Full `rtk proxy swift test` passed Core 267 + App 35 = 302 tests. Subsequent `rtk proxy swift test --filter FlutterExecutionConsentTests` passed all 4 tests, including runtime self-mutation between analyze/test blocking the second command. This strengthened assertion is not included in the earlier full-suite count. `rtk proxy bash scripts/build-app.sh` passed production build, local ad-hoc signing, signature verification and Info.plist validation; not notarized.
