@@ -10,11 +10,19 @@ public struct OwnedProcessResult: Sendable {
 
 /// Owns spawn, signaling and waitpid on one task. No Foundation Process reaper
 /// can release the PID between the ownership check and a cancellation signal.
-/// Only the direct child is owned; this is not a sandbox for arbitrary programs.
+/// Optional group isolation also signals members before reaping the leader.
+/// Processes that leave the group are not owned; this is not a sandbox.
 public enum OwnedProcessRunner {
+    /// ESRCH means no group remains. EPERM is deliberately indeterminate:
+    /// Darwin may report it for zombie-only groups as well as permission denial.
+    static func checkGroupSignal(result: Int32, error: Int32) throws {
+        guard result == 0 || (result == -1 && error == ESRCH) else { throw OwnedProcessError.ioFailure }
+    }
+
     public static func run(executable: URL, arguments: [String], directory: URL,
                            environment: [String: String] = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"],
-                           maxOutputBytes: Int = 16_777_216, timeout: Duration = .seconds(15)) async throws -> OwnedProcessResult {
+                           maxOutputBytes: Int = 16_777_216, timeout: Duration = .seconds(15),
+                           isolateProcessGroup: Bool = false) async throws -> OwnedProcessResult {
         try Task.checkCancellation()
         guard executable.isFileURL, directory.isFileURL, maxOutputBytes > 0, timeout > .zero,
               !executable.path.contains("\0"), !directory.path.contains("\0"),
@@ -52,7 +60,11 @@ public enum OwnedProcessRunner {
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { throw OwnedProcessError.unavailable }
         defer { posix_spawnattr_destroy(&attributes) }
-        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else { throw OwnedProcessError.unavailable }
+        let flags = Int16(POSIX_SPAWN_CLOEXEC_DEFAULT) | (isolateProcessGroup ? Int16(POSIX_SPAWN_SETPGROUP) : 0)
+        guard posix_spawnattr_setflags(&attributes, flags) == 0 else { throw OwnedProcessError.unavailable }
+        if isolateProcessGroup {
+            guard posix_spawnattr_setpgroup(&attributes, 0) == 0 else { throw OwnedProcessError.unavailable }
+        }
         let argv = ([executable.path] + arguments).map { strdup($0) } + [nil]
         let env = environment.sorted(by: { $0.key < $1.key }).map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { for pointer in argv + env { if let pointer { free(pointer) } } }
@@ -69,7 +81,8 @@ public enum OwnedProcessRunner {
             if !reaped {
                 // An exited but unreaped child still reserves its PID. No await
                 // and no other reaper occur between this signal and waitpid.
-                kill(pid, SIGKILL)
+                kill(isolateProcessGroup ? -pid : pid, SIGKILL)
+                if isolateProcessGroup { kill(pid, SIGKILL) }
                 var status: Int32 = 0
                 while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
             }
@@ -89,16 +102,37 @@ public enum OwnedProcessRunner {
                 throw OwnedProcessError.ioFailure
             }
             if !reaped {
-                var status: Int32 = 0
-                let result = waitpid(pid, &status, WNOHANG)
-                if result == pid {
-                    reaped = true
-                    // Darwin wait status: normal exit has low 7 bits zero.
-                    exitCode = status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-                } else if result == -1 && errno != EINTR {
-                    // ECHILD means ownership was lost; never signal a reused PID.
-                    reaped = true
-                    throw OwnedProcessError.ioFailure
+                if isolateProcessGroup {
+                    var info = siginfo_t()
+                    let observed = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+                    if observed == -1 {
+                        if errno == ECHILD { reaped = true }
+                        if errno != EINTR { throw OwnedProcessError.ioFailure }
+                    } else if info.si_pid == pid {
+                        // WNOWAIT reserves the leader PID until all group signals
+                        // have been sent. Never use this group ID after waitpid.
+                        let signaled = kill(-pid, SIGKILL)
+                        let signalError = errno
+                        var status: Int32 = 0
+                        var waited: pid_t
+                        repeat { waited = waitpid(pid, &status, 0) } while waited == -1 && errno == EINTR
+                        reaped = true
+                        guard waited == pid else { throw OwnedProcessError.ioFailure }
+                        try checkGroupSignal(result: signaled, error: signalError)
+                        exitCode = status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+                    }
+                } else {
+                    var status: Int32 = 0
+                    let result = waitpid(pid, &status, WNOHANG)
+                    if result == pid {
+                        reaped = true
+                        // Darwin wait status: normal exit has low 7 bits zero.
+                        exitCode = status & 0x7f == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
+                    } else if result == -1 && errno != EINTR {
+                        // ECHILD means ownership was lost; never signal a reused PID.
+                        reaped = true
+                        throw OwnedProcessError.ioFailure
+                    }
                 }
             }
             if count == 0, let exitCode { return OwnedProcessResult(output: data, exitCode: exitCode) }
