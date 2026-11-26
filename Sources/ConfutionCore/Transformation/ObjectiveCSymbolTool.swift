@@ -26,6 +26,124 @@ public actor ObjectiveCSymbolTool {
     public init() {}
     private struct Token { let text: String; let start: Int; let end: Int }
 
+    /// Explicit closed local header/.m scope; does not infer project dependencies.
+    public func generateContext(snapshot: ProjectSnapshot, prefix: String, mappingJSON: String? = nil) async throws -> ObjectiveCSymbolResult {
+        try Task.checkCancellation()
+        guard valid(prefix), prefix.utf8.count <= 48 else { throw SwiftSymbolError.unsupported }
+        let manifest = try ObjectiveCSourceManifest(snapshot: snapshot)
+        var tokens: [String: [Token]] = [:]
+        let blocked: Set<String> = ["protocol", "property", "selector", "dynamic", "synthesize", "NSSelectorFromString", "performSelector", "objc_msgSend", "NSClassFromString", "load", "initialize", "dealloc", "forwardInvocation", "methodSignatureForSelector", "respondsToSelector"]
+        for file in manifest.files {
+            let items = try lex(file.analysisSource)
+            guard !items.contains(where: { blocked.contains($0.text) }) else { throw SwiftSymbolError.unsupported }
+            tokens[file.relativePath] = items
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ConfutionOCSymbols-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var relativePaths: [String: String] = [:]
+        for file in manifest.files {
+            let url = directory.appendingPathComponent(file.relativePath)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try file.original.write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            relativePaths[url.path] = file.relativePath
+        }
+        let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": directory.path, "TMPDIR": directory.path]
+        var nodes: [ObjectiveCASTLocations.LocatedNode] = []
+        for file in manifest.files where file.relativePath.hasSuffix(".m") {
+            let input = directory.appendingPathComponent(file.relativePath)
+            let dump = try await OwnedProcessRunner.run(executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+                arguments: ["clang", "-x", "objective-c", "-fsyntax-only", "-fno-modules", "-fno-implicit-modules", "-nostdinc", "-Werror", "-Wno-objc-root-class", "-Xclang", "-ast-dump=json", input.path],
+                directory: directory, environment: environment, maxOutputBytes: 16 * 1_048_576, timeout: .seconds(30))
+            guard dump.exitCode == 0, let tree = try JSONSerialization.jsonObject(with: dump.output) as? [String: Any] else { throw SwiftSymbolError.compilerFailure }
+            try walk(tree) { node in
+                guard node["isImplicit"] as? Bool != true, node["range"] != nil else { return }
+                if ["ObjCForCollectionStmt", "CallExpr", "ObjCCategoryDecl", "ObjCProtocolDecl", "ObjCPropertyDecl"].contains(node["kind"] as? String ?? "") { throw SwiftSymbolError.unsupported }
+                if node["kind"] as? String == "ObjCInterfaceDecl" {
+                    guard let superclass = node["super"] as? [String: Any], superclass["id"] as? String == "0x0", node["protocols"] == nil else { throw SwiftSymbolError.unsupported }
+                }
+            }
+            let located = try ObjectiveCASTLocations.collect(tree: tree, inputPath: input.path, allowedFiles: Set(relativePaths.keys))
+            guard located.count <= 10_000 - nodes.count else { throw SwiftSymbolError.unsupported }
+            nodes += located
+        }
+        let methods = nodes.filter { $0.node["kind"] as? String == "ObjCMethodDecl" }
+        let selectors = Set(methods.compactMap { $0.node["name"] as? String })
+        guard !selectors.isEmpty, selectors.count <= 100, !selectors.contains(where: family) else { throw SwiftSymbolError.unsupported }
+        for selector in selectors {
+            let owners = Set(methods.filter { $0.node["name"] as? String == selector }.compactMap { $0.node["mangledName"] as? String })
+            guard owners.count == 1 else { throw SwiftSymbolError.ambiguousReference }
+        }
+        let scope = FileDigest.sha256(Data(manifest.files.map { "\($0.relativePath)\u{0}\($0.sha256)\n" }.joined().utf8))
+        let entries: [ObjectiveCSymbolMapping.Entry]
+        if let mappingJSON {
+            guard mappingJSON.utf8.count <= 1_048_576 else { throw SwiftSymbolError.invalidMapping }
+            let mapping = try JSONDecoder().decode(ObjectiveCSymbolMapping.self, from: Data(mappingJSON.utf8))
+            guard mapping.schemaVersion == 2, mapping.scopeSHA256 == scope, mapping.entries.count == selectors.count,
+                  Set(mapping.entries.map(\.original)) == selectors else { throw SwiftSymbolError.invalidMapping }
+            entries = mapping.entries.sorted { $0.original < $1.original }
+        } else {
+            entries = selectors.sorted().map { selector in
+                let parts = selector.split(separator: ":")
+                let replacement = parts.indices.map { prefix + FileDigest.sha256(Data("\(selector):\($0)".utf8)).prefix(12) }.joined(separator: ":") + (selector.hasSuffix(":") ? ":" : "")
+                return .init(original: selector, replacement: replacement)
+            }
+        }
+        let existing = Set(tokens.values.flatMap { $0.map(\.text) })
+        var names: Set<String> = []
+        for entry in entries {
+            let parts = entry.replacement.split(separator: ":", omittingEmptySubsequences: false)
+            let components = entry.replacement.hasSuffix(":") ? parts.dropLast() : parts[...]
+            guard entry.original.split(separator: ":").count == components.count,
+                  entry.original.hasSuffix(":") == entry.replacement.hasSuffix(":"),
+                  entry.replacement.utf8.count <= 256, !family(entry.replacement) else { throw SwiftSymbolError.invalidMapping }
+            for part in components {
+                guard valid(String(part)), !existing.contains(String(part)), names.insert(String(part)).inserted else { throw SwiftSymbolError.invalidMapping }
+            }
+        }
+        var edits: [String: [Int: (Int, String)]] = [:]
+        for located in nodes {
+            try Task.checkCancellation()
+            let selector = (located.node["name"] ?? located.node["selector"]) as? String ?? ""
+            guard let path = relativePaths[located.file], let file = manifest.files.first(where: { $0.relativePath == path }),
+                  located.end < file.original.count, let entry = entries.first(where: { $0.original == selector }) else { throw SwiftSymbolError.ambiguousReference }
+            let within = (tokens[path] ?? []).filter { $0.start >= located.start && $0.start <= located.end }
+            let old = selector.split(separator: ":").map(String.init), new = entry.replacement.split(separator: ":").map(String.init)
+            var cursor = 0
+            for index in old.indices {
+                guard let position = within.indices.first(where: { position in
+                    position >= cursor && within[position].text == old[index] && (!selector.contains(":") || (position + 1 < within.count && within[position + 1].text == ":"))
+                }) else { throw SwiftSymbolError.ambiguousReference }
+                let token = within[position]
+                if let previous = edits[path]?[token.start], previous.0 != token.end || previous.1 != new[index] { throw SwiftSymbolError.ambiguousReference }
+                edits[path, default: [:]][token.start] = (token.end, new[index])
+                cursor = position + 1
+            }
+        }
+        let originals = Set(entries.flatMap { $0.original.split(separator: ":").map(String.init) })
+        var candidates: [RefactorCandidate] = []
+        for file in manifest.files {
+            for token in tokens[file.relativePath] ?? [] where originals.contains(token.text) {
+                guard edits[file.relativePath]?[token.start] != nil else { throw SwiftSymbolError.ambiguousReference }
+            }
+            guard let changes = edits[file.relativePath], !changes.isEmpty else { continue }
+            var replacement = file.original
+            var projected = replacement.count
+            for (start, edit) in changes { projected += edit.1.utf8.count - (edit.0 - start) }
+            guard projected <= 1_048_576 else { throw CandidateError.outputLimit }
+            for (start, edit) in changes.sorted(by: { $0.key > $1.key }) { replacement.replaceSubrange(start..<edit.0, with: edit.1.utf8) }
+            candidates.append(.init(replacement: .init(relativePath: file.relativePath, expectedOriginalSHA256: file.sha256, replacement: replacement),
+                provenance: .init(providerID: UUID(uuidString: "B01AF96E-7A40-4AA2-AB82-97926BEBB74C")!, modelID: "local-clang-selectors", templateVersion: "clang-context-v2")))
+        }
+        guard try await ObjectiveCContextValidator().validate(snapshot: snapshot, candidates: candidates) == .passed else { throw SwiftSymbolError.compilerFailure }
+        try manifest.recheck()
+        let validations = Dictionary(uniqueKeysWithValues: candidates.map { candidate in
+            (candidate.replacement.relativePath, SyntaxValidationResult(replacementSHA256: FileDigest.sha256(candidate.replacement.replacement), status: .passed, language: .objectiveC))
+        })
+        return .init(mapping: .init(schemaVersion: 2, scopeSHA256: scope, entries: entries), candidates: candidates, validations: validations)
+    }
+
     public func generate(snapshot: ProjectSnapshot, prefix: String, mappingJSON: String? = nil) async throws -> ObjectiveCSymbolResult {
         try Task.checkCancellation()
         guard snapshot.files.count == 1, let file = snapshot.files.first, file.relativePath.hasSuffix(".m"),
