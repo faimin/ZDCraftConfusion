@@ -71,6 +71,25 @@ struct ObjectiveCSourceManifest: Sendable {
         guard try Self.identity(root) == (device, inode) else { throw ChangeError.invalidPath(root.path) }
     }
 
+    func sources(overlaying candidates: [RefactorCandidate]) throws -> [String: Data] {
+        guard !candidates.isEmpty, candidates.count <= files.count else { throw SwiftSymbolError.unsupported }
+        let known = Set(files.map(\.relativePath))
+        var result = Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0.original) })
+        var seen: Set<String> = []
+        for candidate in candidates {
+            let replacement = candidate.replacement
+            guard seen.insert(replacement.relativePath).inserted,
+                  let file = files.first(where: { $0.relativePath == replacement.relativePath }),
+                  replacement.expectedOriginalSHA256 == file.sha256,
+                  replacement.replacement.count <= 1_048_576 else { throw SwiftSymbolError.unsupported }
+            let parsed = try Self.parse(replacement.replacement, path: file.relativePath, known: known)
+            guard parsed.1 == file.imports else { throw SwiftSymbolError.unsupported }
+            result[file.relativePath] = replacement.replacement
+        }
+        guard result.values.reduce(0, { $0 + $1.count }) <= 8 * 1_048_576 else { throw SwiftSymbolError.unsupported }
+        return result
+    }
+
     private static func identity(_ root: URL) throws -> (UInt64, UInt64) {
         guard root.resolvingSymlinksInPath() == root else { throw ChangeError.invalidPath(root.path) }
         let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
@@ -90,7 +109,8 @@ struct ObjectiveCSourceManifest: Sendable {
 
     private static func parse(_ data: Data, path: String, known: Set<String>) throws -> (Data, [String]) {
         guard let text = String(data: data, encoding: .utf8), !data.contains(0),
-              !text.contains("\\"), !text.contains("%:"), !text.contains("??"), !text.contains("/*"), !text.contains("*/") else {
+              !text.contains("\\"), !text.contains("%:"), !text.contains("??"), !text.contains("/*"), !text.contains("*/"),
+              text.range(of: "@[ \\t\\r\\n]*import\\b", options: .regularExpression) == nil else {
             throw SwiftSymbolError.unsupported
         }
         var analysis = data
