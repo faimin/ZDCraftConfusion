@@ -22,21 +22,21 @@ struct InjectionPanelView: View {
     var body: some View {
         @Bindable var review = model.review
         VStack(alignment: .leading, spacing: 12) {
-            Text("Swift／OC 文件级注入").font(.title2)
-            Text("默认文件末尾追加未调用声明，保留原始字节；可选 Swift 显式 return 方法体局部函数插入（会改变源码行号诊断）。OC 仅自包含 .m 文件级，不支持预处理/依赖。无跨文件语义或防检测保证；重复标记保守拒绝。")
+            Text("Swift／OC 代码注入").font(.title2)
+            Text("默认文件末尾追加未调用声明；方法体模式使用编译器定位：Swift 显式 return 体内插入未调用局部函数，OC 体内插入不执行的无副作用块。保留原始字节但改变行号诊断。OC 仅自包含 .m，不支持预处理/依赖。无工程行为或防检测保证；重复标记保守拒绝。")
                 .font(.caption).foregroundStyle(.secondary)
-            Picker("Swift 文件", selection: $path) {
+            Picker("Swift／OC 文件", selection: $path) {
                 Text("请选择").tag("")
                 ForEach(snapshot.files.filter { $0.relativePath.hasSuffix(".swift") || $0.relativePath.hasSuffix(".m") }) { file in
                     Text(file.relativePath).tag(file.relativePath)
                 }
             }
             TextField("可复现 seed（UInt64）", text: $seed)
-            Toggle("Swift 显式 return 方法体内插入未调用局部函数（不支持 OC/隐式返回）", isOn: $model.useMethodBody)
+            Toggle("方法体内插入（Swift 显式 return／OC 不执行块）", isOn: $model.useMethodBody)
                 .disabled(model.busy)
-            Toggle("比例计划包含 Objective-C .m（仅文件级追加）", isOn: $includeObjectiveC)
-                .disabled(model.busy || model.useMethodBody)
-            Stepper("复杂度：\(complexity) 个未调用函数", value: $complexity, in: 1...16)
+            Toggle("比例计划包含 Objective-C .m", isOn: $includeObjectiveC)
+                .disabled(model.busy)
+            Stepper("复杂度：\(complexity) 个生成单元", value: $complexity, in: 1...16)
             Stepper("计划比例：\(percent)%（向上取整）", value: $percent, in: 0...100, step: 5)
             TextField("排除路径前缀（可选，如 Generated/）", text: $excludedPrefix)
             HStack {
@@ -44,7 +44,7 @@ struct InjectionPanelView: View {
                     if let value = UInt64(seed) {
                         plannedPaths = (try? SwiftInjectionPlan.select(paths: snapshot.files.map(\.relativePath),
                             percent: percent, seed: value, excludingPrefixes: excludedPrefix.isEmpty ? [] : [excludedPrefix],
-                            includeObjectiveC: includeObjectiveC && !model.useMethodBody)) ?? []
+                            includeObjectiveC: includeObjectiveC)) ?? []
                     }
                 }.disabled(UInt64(seed) == nil || model.busy)
                 Menu("计划文件（\(plannedPaths.count)）") {

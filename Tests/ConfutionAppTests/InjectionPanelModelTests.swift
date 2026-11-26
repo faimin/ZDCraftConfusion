@@ -4,6 +4,23 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @Suite(.serialized) @MainActor struct InjectionPanelModelTests {
+    @Test func objectiveCBodyModePublishesReviewWithoutWriting() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = Data("@interface A\n+ (int)answer;\n@end\n@implementation A\n+ (int)answer { return 42; }\n@end\n".utf8)
+        let file = root.appendingPathComponent("A.m")
+        try source.write(to: file)
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let model = InjectionPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
+        model.useMethodBody = true
+        await model.generate(snapshot: snapshot, path: "A.m", seed: 42, complexity: 2)
+        #expect(model.review.candidates.count == 1)
+        #expect(model.review.syntaxResults["A.m"]?.language == .objectiveC)
+        #expect(model.review.preview?.original == source)
+        #expect(model.review.applicationApproval == nil)
+        #expect(try Data(contentsOf: file) == source)
+    }
     @Test func mixedSwiftObjectiveCPlanPublishesLanguageBoundCandidatesWithoutWrites() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
