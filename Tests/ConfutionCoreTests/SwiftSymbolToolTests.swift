@@ -3,6 +3,28 @@ import Testing
 @testable import ConfutionCore
 
 @Suite(.serialized) struct SwiftSymbolToolTests {
+    @Test func nestedClassesWithSameSpellingUseDistinctCompilerIdentities() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("A.swift", "enum First { final class Item { func one() -> Int { 1 } } ; static func make() -> Int { Item().one() } }\nenum Second { final class Item { func two() -> Int { 2 } } ; static func make() -> Int { Item().two() } }\n")
+        let snapshot = try await ProjectScanner().scan(root: project.url)
+        let tool = SwiftSymbolTool()
+        let result = try await tool.generate(snapshot: snapshot, kind: .classes, prefix: "CF_")
+        #expect(result.mapping.entries.count == 2)
+        #expect(Set(result.mapping.entries.map(\.usr)).count == 2)
+        #expect(Set(result.mapping.entries.map(\.replacement)).count == 2)
+        let text = String(decoding: try #require(result.candidates.first).replacement.replacement, as: UTF8.self)
+        #expect(!text.contains("Item"))
+        let reused = try await tool.generate(snapshot: snapshot, kind: .classes, prefix: "ignored_", mappingJSON: result.mapping.json())
+        #expect(reused.candidates.map(\.replacement.replacement) == result.candidates.map(\.replacement.replacement))
+        let store = ChangeStore(storageDirectory: storage.url)
+        let id = try await store.apply(.init(projectRoot: project.url, replacements: result.candidates.map(\.replacement)))
+        try await store.restore(transactionID: id)
+        for file in snapshot.files {
+            #expect(FileDigest.sha256(try Data(contentsOf: project.url.appendingPathComponent(file.relativePath))) == file.sha256)
+        }
+    }
+
     @Test func sameSpellingNonMethodReferenceStillBlocksOverloadMapping() async throws {
         let project = try TestDirectory()
         defer { project.remove() }
