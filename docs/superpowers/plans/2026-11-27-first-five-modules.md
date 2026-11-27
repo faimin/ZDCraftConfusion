@@ -146,3 +146,10 @@ Task 4b progress: bounded independent move journal implemented after missing-typ
 Task 4b full regression: 341 passed (302 Core + 39 App). Latest Release package pending. Primitive remains bounded and not native-integrated; author self-review only.
 
 Task 4b Release build/ad-hoc signature/Info.plist checks passed at unchanged production revision. Commit bounded primitive and exact evidence; native/shared recovery integration and broader journal/reference acceptance remain open. No whole-module completion claim.
+
+### Task 4c: Native Pod directory-move review
+RED test names explicit `useDirectoryMove`, separate move approval, acknowledgement gate, apply/restore and reset invalidation. The production model uses a separate move journal path from legacy ChangeStore; test must inject the same move storage and restore through the move tool boundary, not mix transaction stores. UI exposes a distinct toggle and sheet with bounded path/mutation/non-atomic disclosures. Native visual/accessibility and shared recovery-list integration remain out of scope for this slice.
+
+Task 4c focused GREEN: native model test passed (0.027s), including independent approval, acknowledgement gate, same-journal recovery discovery/restore and reset invalidation. Full regression passed 342 tests (302 Core + 40 App). Latest Release package pending; no GUI/accessibility or shared recovery-list completion claim.
+
+Task 4c final evidence: latest focused 8 Core + 1 App tests passed; latest Release build/ad-hoc signature/Info.plist passed. Commit native bounded move review/recovery integration separately from Core primitive. GUI/accessibility/shared recovery-list and broad Pod semantics remain open.
