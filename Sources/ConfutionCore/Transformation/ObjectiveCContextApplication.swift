@@ -12,11 +12,22 @@ public actor ObjectiveCContextApplication {
         let inode: UInt64
     }
     private let store: ChangeStore
+    private let validateContext: @Sendable (ProjectSnapshot, [RefactorCandidate]) async throws -> SyntaxValidationStatus
     private var pending: Pending?
     private var inFlight = false
     private var revision = UUID()
 
-    public init(store: ChangeStore) { self.store = store }
+    public init(store: ChangeStore) {
+        self.store = store
+        validateContext = { snapshot, candidates in
+            try await ObjectiveCContextValidator().validate(snapshot: snapshot, candidates: candidates)
+        }
+    }
+
+    init(store: ChangeStore, validateContext: @escaping @Sendable (ProjectSnapshot, [RefactorCandidate]) async throws -> SyntaxValidationStatus) {
+        self.store = store
+        self.validateContext = validateContext
+    }
 
     public func prepare(snapshot: ProjectSnapshot, candidates: [RefactorCandidate]) async throws -> BatchCandidateApplicationApproval {
         guard !inFlight else { throw ProviderError.invalidConfiguration }
@@ -32,7 +43,7 @@ public actor ObjectiveCContextApplication {
         guard let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber else { throw ChangeError.invalidPath(manifest.root.path) }
         try manifest.recheck()
-        guard try await ObjectiveCContextValidator().validate(snapshot: snapshot, candidates: candidates) == .passed else {
+        guard try await validateContext(snapshot, candidates) == .passed else {
             throw SwiftSymbolError.compilerFailure
         }
         let changes = ChangeSet(projectRoot: manifest.root, replacements: candidates.map(\.replacement))
@@ -60,7 +71,7 @@ public actor ObjectiveCContextApplication {
         let operation = revision
         defer { inFlight = false }
         try prepared.manifest.recheck()
-        guard try await ObjectiveCContextValidator().validate(snapshot: prepared.snapshot, candidates: prepared.candidates) == .passed else {
+        guard try await validateContext(prepared.snapshot, prepared.candidates) == .passed else {
             throw SwiftSymbolError.compilerFailure
         }
         try Task.checkCancellation()

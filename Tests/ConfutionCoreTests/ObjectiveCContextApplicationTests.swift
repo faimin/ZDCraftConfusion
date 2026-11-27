@@ -3,6 +3,39 @@ import Testing
 @testable import ConfutionCore
 
 struct ObjectiveCContextApplicationTests {
+    @Test func discardDuringSuspendedPreparationOrConfirmationNeverWrites() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        let (snapshot, candidates) = try await fixture(project)
+        for confirming in [false, true] {
+            let barrier = ContextApplicationBarrier()
+            let gate = ObjectiveCContextApplication(store: ChangeStore(storageDirectory: storage.url), validateContext: { snapshot, candidates in
+                await barrier.pauseIfArmed()
+                return try await ObjectiveCContextValidator().validate(snapshot: snapshot, candidates: candidates)
+            })
+            if confirming {
+                let approval = try await gate.prepare(snapshot: snapshot, candidates: candidates)
+                await barrier.arm()
+                let task = Task { try await gate.confirm(id: approval.id) }
+                await barrier.waitUntilPaused()
+                await gate.discard(id: approval.id)
+                await barrier.resume()
+                await #expect(throws: ProviderError.invalidConfiguration) { try await task.value }
+            } else {
+                await barrier.arm()
+                let task = Task { try await gate.prepare(snapshot: snapshot, candidates: candidates) }
+                await barrier.waitUntilPaused()
+                await gate.discard(id: UUID())
+                await barrier.resume()
+                await #expect(throws: ProviderError.invalidConfiguration) { try await task.value }
+            }
+            for file in snapshot.files {
+                #expect(FileDigest.sha256(try Data(contentsOf: project.url.appendingPathComponent(file.relativePath))) == file.sha256)
+            }
+            #expect(try await ChangeStore(storageDirectory: storage.url).pendingTransactions().isEmpty)
+        }
+    }
+
     @Test func replacementRootWithIdenticalSourcesCannotReuseApproval() async throws {
         let parent = try TestDirectory(), storage = try TestDirectory()
         defer { parent.remove(); storage.remove() }
@@ -81,4 +114,27 @@ struct ObjectiveCContextApplicationTests {
         }
         await #expect(throws: CancellationError.self) { try await task.value }
     }
+}
+
+private actor ContextApplicationBarrier {
+    private var armed = false
+    private var paused = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var release: CheckedContinuation<Void, Never>?
+
+    func arm() { armed = true }
+    func pauseIfArmed() async {
+        guard armed else { return }
+        armed = false
+        await withCheckedContinuation { continuation in
+            release = continuation
+            paused = true
+            waiter?.resume(); waiter = nil
+        }
+    }
+    func waitUntilPaused() async {
+        if paused { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func resume() { release?.resume(); release = nil }
 }

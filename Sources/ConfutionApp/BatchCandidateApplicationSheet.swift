@@ -4,6 +4,7 @@ import ConfutionCore
 struct BatchCandidateApplicationSheet: View {
     let approval: BatchCandidateApplicationApproval
     let committing: Bool
+    var validationDisclosure = "仅逐文件语法通过；跨文件引用、类型、工程构建和行为未验证。先备份后逐项提交；失败可能部分完成，可在任务与恢复中检查及恢复，不是全目录原子写入。"
     let cancel: () -> Void
     let confirm: () -> Void
     @State private var acknowledgesRisk = false
@@ -12,7 +13,7 @@ struct BatchCandidateApplicationSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("审阅批量应用 · \(approval.previews.count) 文件").font(.title2)
             Text(approval.root.path).textSelection(.enabled)
-            Text("仅逐文件语法通过；跨文件引用、类型、工程构建和行为未验证。先备份后逐项提交；失败可能部分完成，可在任务与恢复中检查及恢复，不是全目录原子写入。")
+            Text(validationDisclosure)
                 .font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
