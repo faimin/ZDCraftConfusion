@@ -11,6 +11,7 @@ import ConfutionCore
     var useObjectiveCContext = false
     var contextApproval: BatchCandidateApplicationApproval?
     private let contextApplication: ObjectiveCContextApplication
+    private let prepareContext: @Sendable (ProjectSnapshot, [RefactorCandidate]) async throws -> BatchCandidateApplicationApproval
     private var contextSnapshot: ProjectSnapshot?
     private var contextCandidates: [RefactorCandidate] = []
     private var contextPreparation: Task<BatchCandidateApplicationApproval, Error>?
@@ -23,7 +24,16 @@ import ConfutionCore
 
     init(changeStore: ChangeStore) {
         review = RefactorPanelModel(changeStore: changeStore)
-        contextApplication = ObjectiveCContextApplication(store: changeStore)
+        let gate = ObjectiveCContextApplication(store: changeStore)
+        contextApplication = gate
+        prepareContext = { snapshot, candidates in try await gate.prepare(snapshot: snapshot, candidates: candidates) }
+    }
+
+    init(changeStore: ChangeStore, contextApplication: ObjectiveCContextApplication,
+         prepareContext: @escaping @Sendable (ProjectSnapshot, [RefactorCandidate]) async throws -> BatchCandidateApplicationApproval) {
+        review = RefactorPanelModel(changeStore: changeStore)
+        self.contextApplication = contextApplication
+        self.prepareContext = prepareContext
     }
 
     func prepareContextApplication() async {
@@ -38,7 +48,8 @@ import ConfutionCore
             if revision == current { busy = false; contextPreparation = nil }
         }
         let gate = contextApplication
-        let task = Task { try await gate.prepare(snapshot: snapshot, candidates: candidates) }
+        let prepare = prepareContext
+        let task = Task { try await prepare(snapshot, candidates) }
         contextPreparation = task
         do {
             let approval = try await task.value
