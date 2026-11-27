@@ -3,6 +3,38 @@ import Testing
 @testable import ConfutionCore
 
 struct PodRenameTests {
+    @Test(arguments: [false, true]) func discardDuringConfirmationPreflightCannotWriteOrRepublishApproval(duringConfirmation: Bool) async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("Podfile", "pod 'Kit', :path => 'Kit'\n")
+        try project.write("Kit/Kit.podspec", "Pod::Spec.new do |s|\n  s.name = 'Kit'\nend\n")
+        let store = ChangeStore(storageDirectory: storage.url)
+        let barrier = PodPreviewBarrier()
+        let tool = PodRenameTool(store: store, preview: { changes in
+            let result = try await store.preview(changes, maxFileBytes: 1_048_576, maxTotalBytes: 16 * 1_048_576)
+            await barrier.pauseIfArmed()
+            return result
+        })
+        let approval = try await tool.prepare(root: project.url, oldName: "Kit", newName: "NewKit")
+        await barrier.arm()
+        let task = Task {
+            if duringConfirmation { _ = try await tool.confirm(id: approval.id) }
+            else { _ = try await tool.prepare(root: project.url, oldName: "Kit", newName: "NewKit") }
+        }
+        await barrier.waitUntilPaused()
+        await tool.discard(id: approval.id)
+        await barrier.resume()
+        await #expect(throws: (any Error).self) { try await task.value }
+        for preview in approval.previews {
+            #expect(try Data(contentsOf: project.url.appendingPathComponent(preview.relativePath)) == preview.original)
+        }
+        #expect(try await store.pendingTransactions().isEmpty)
+        await #expect(throws: (any Error).self) { try await tool.confirm(id: approval.id) }
+        let fresh = try await tool.prepare(root: project.url, oldName: "Kit", newName: "NewKit")
+        let transaction = try await tool.confirm(id: fresh.id)
+        try await store.restore(transactionID: transaction)
+    }
+
     @Test func newReferencesAndConflictingSpecStructureBlockConfirmation() async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }
@@ -51,4 +83,25 @@ struct PodRenameTests {
             await #expect(throws: (any Error).self) { try await tool.prepare(root: project.url, oldName: "Kit", newName: "NewKit") }
         }
     }
+}
+
+private actor PodPreviewBarrier {
+    private var armed = false
+    private var paused = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var release: CheckedContinuation<Void, Never>?
+    func arm() { armed = true }
+    func pauseIfArmed() async {
+        guard armed else { return }
+        armed = false
+        await withCheckedContinuation { continuation in
+            release = continuation; paused = true
+            waiter?.resume(); waiter = nil
+        }
+    }
+    func waitUntilPaused() async {
+        if paused { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func resume() { release?.resume(); release = nil; paused = false }
 }

@@ -13,14 +13,25 @@ public struct PodRenameApproval: Identifiable, Sendable {
 /// install Pods, rename directories or touch remote dependencies.
 public actor PodRenameTool {
     private let store: ChangeStore
-    private struct Pending { let approval: PodRenameApproval; let changes: ChangeSet; let device: UInt64; let inode: UInt64 }
+    private let preview: @Sendable (ChangeSet) async throws -> [ChangePreview]
+    private struct Pending { let approval: PodRenameApproval; let changes: ChangeSet; let device: UInt64; let inode: UInt64; let revision: UUID }
     private var pending: Pending?
     private var inFlight = false
-    public init(store: ChangeStore) { self.store = store }
+    private var revision = UUID()
+    public init(store: ChangeStore) {
+        self.store = store
+        preview = { try await store.preview($0, maxFileBytes: 1_048_576, maxTotalBytes: 16 * 1_048_576) }
+    }
+    init(store: ChangeStore, preview: @escaping @Sendable (ChangeSet) async throws -> [ChangePreview]) {
+        self.store = store
+        self.preview = preview
+    }
 
     public func prepare(root: URL, oldName: String, newName: String) async throws -> PodRenameApproval {
         guard !inFlight else { throw SwiftSymbolError.unsupported }
         inFlight = true; pending = nil
+        revision = UUID()
+        let operation = revision
         defer { inFlight = false }
         try Task.checkCancellation()
         guard valid(oldName), valid(newName), oldName != newName else { throw SwiftSymbolError.invalidMapping }
@@ -103,9 +114,11 @@ public actor PodRenameTool {
             if changed != source { replacements.append(.init(relativePath: file.relativePath, expectedOriginalSHA256: FileDigest.sha256(data), replacement: Data(changed.utf8))) }
         }
         let changes = ChangeSet(projectRoot: root, replacements: replacements)
-        let previews = try await store.preview(changes, maxFileBytes: 1_048_576, maxTotalBytes: 16 * 1_048_576)
+        let previews = try await preview(changes)
+        try Task.checkCancellation()
+        guard revision == operation else { throw SwiftSymbolError.invalidMapping }
         let approval = PodRenameApproval(id: UUID(), root: root, localPath: path, oldName: oldName, newName: newName, previews: previews)
-        pending = .init(approval: approval, changes: changes, device: device.uint64Value, inode: inode.uint64Value)
+        pending = .init(approval: approval, changes: changes, device: device.uint64Value, inode: inode.uint64Value, revision: operation)
         return approval
     }
 
@@ -116,7 +129,9 @@ public actor PodRenameTool {
         // Repeat bounded analysis: a new/changed previously untouched reference
         // must invalidate the reviewed replacement set before any write.
         let fresh = try await prepare(root: item.approval.root, oldName: item.approval.oldName, newName: item.approval.newName)
-        guard fresh.previews.count == item.approval.previews.count,
+        try Task.checkCancellation()
+        guard pending?.approval.id == fresh.id, pending?.revision == revision,
+              fresh.previews.count == item.approval.previews.count,
               zip(fresh.previews, item.approval.previews).allSatisfy({ $0.relativePath == $1.relativePath && $0.original == $1.original && $0.replacement == $1.replacement }) else {
             pending = nil; throw SwiftSymbolError.invalidMapping
         }
@@ -124,7 +139,11 @@ public actor PodRenameTool {
         defer { inFlight = false }
         return try await store.apply(item.changes, expectedRoot: (item.device, item.inode), maxFileBytes: 1_048_576)
     }
-    public func discard(id: UUID) { if pending?.approval.id == id { pending = nil } }
+    /// Invalidates suspended preflight as well as an already published approval.
+    public func discard(id: UUID) {
+        revision = UUID()
+        if pending?.approval.id == id { pending = nil }
+    }
     private func read(_ root: URL, _ path: String) throws -> Data {
         try StegoResourceLoader.readRegularFile(from: ChangeValidator.file(root: root, relativePath: path), maxBytes: 1_048_576)
     }
