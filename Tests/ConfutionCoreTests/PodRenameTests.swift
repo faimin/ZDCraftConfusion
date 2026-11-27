@@ -3,6 +3,111 @@ import Testing
 @testable import ConfutionCore
 
 struct PodRenameTests {
+    @Test func podMoveJournalStorageIsPrivateAndReplacedRootCannotRestore() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("Podfile", "pod 'Kit', :path => 'Kit'\n")
+        try project.write("Kit/Kit.podspec", "spec bytes\n")
+        let tool = PodPathMoveTool(storageDirectory: storage.url)
+        let approval = try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit")
+        let id = try await tool.confirm(id: approval.id)
+        let permissions = try FileManager.default.attributesOfItem(atPath: storage.url.path)[.posixPermissions] as? NSNumber
+        #expect(permissions?.intValue == 0o700)
+        let journal = storage.url.appendingPathComponent(id.uuidString + ".json")
+        #expect((try FileManager.default.attributesOfItem(atPath: journal.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let retained = project.url.appendingPathExtension("retained")
+        try FileManager.default.moveItem(at: project.url, to: retained)
+        defer { try? FileManager.default.removeItem(at: retained) }
+        try project.write("Podfile", "pod 'Kit', :path => 'MovedKit'\n")
+        try project.write("MovedKit/Kit.podspec", "spec bytes\n")
+        await #expect(throws: (any Error).self) { try await tool.restore(transactionID: id) }
+        #expect(!FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit").path))
+        #expect(try String(contentsOf: project.url.appendingPathComponent("Podfile"), encoding: .utf8) == "pod 'Kit', :path => 'MovedKit'\n")
+    }
+
+    @Test func podMoveRefusesStaleTreesSymlinksOccupiedTargetsAndTamperedJournals() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("Podfile", "pod 'Kit', :path => 'Kit'\n")
+        try project.write("Kit/Kit.podspec", "spec bytes\n")
+        let tool = PodPathMoveTool(storageDirectory: storage.url)
+        for destination in ["../Outside", "kit", "Kit/Sub"] {
+            await #expect(throws: (any Error).self) { try await tool.prepare(root: project.url, source: "Kit", destination: destination) }
+        }
+        let stale = try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit")
+        try project.write("Kit/new.swift", "external addition\n")
+        await #expect(throws: (any Error).self) { try await tool.confirm(id: stale.id) }
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("Kit/new.swift"))
+        try FileManager.default.createSymbolicLink(atPath: project.url.appendingPathComponent("Kit/link").path, withDestinationPath: "Kit.podspec")
+        await #expect(throws: (any Error).self) { try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit") }
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("Kit/link"))
+        let occupied = try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit")
+        try project.write("MovedKit/keep", "external target\n")
+        await #expect(throws: (any Error).self) { try await tool.confirm(id: occupied.id) }
+        #expect(try String(contentsOf: project.url.appendingPathComponent("MovedKit/keep"), encoding: .utf8) == "external target\n")
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("MovedKit/keep"))
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("MovedKit"))
+        let approval = try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit")
+        let id = try await tool.confirm(id: approval.id)
+        let journalURL = storage.url.appendingPathComponent(id.uuidString + ".json")
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as? [String: Any])
+        json["schemaVersion"] = 99
+        try JSONSerialization.data(withJSONObject: json).write(to: journalURL)
+        await #expect(throws: (any Error).self) { try await tool.restore(transactionID: id) }
+        #expect(!FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit").path))
+    }
+
+    @Test func interruptedPodMoveReopensAndRefusesExternalChangesBeforeRecovery() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("Podfile", "pod 'Kit', :path => 'Kit'\n")
+        try project.write("Kit/Kit.podspec", "Pod::Spec.new do |s|\n  s.name = 'Kit'\nend\n")
+        try project.write("Kit/Sources/A.swift", "let answer = 42\n")
+        enum Interrupted: Error { case simulated }
+        let tool = PodPathMoveTool(storageDirectory: storage.url, afterMove: { throw Interrupted.simulated })
+        let approval = try await tool.prepare(root: project.url, source: "Kit", destination: "MovedKit")
+        await #expect(throws: Interrupted.simulated) { try await tool.confirm(id: approval.id) }
+        let reopened = PodPathMoveTool(storageDirectory: storage.url)
+        let id = try #require(try await reopened.pendingTransactions().first)
+        try project.write("MovedKit/Sources/A.swift", "external edit\n")
+        await #expect(throws: (any Error).self) { try await reopened.restore(transactionID: id) }
+        #expect(!FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit").path))
+        #expect(try String(contentsOf: project.url.appendingPathComponent("Podfile"), encoding: .utf8) == "pod 'Kit', :path => 'Kit'\n")
+        try project.write("MovedKit/Sources/A.swift", "let answer = 42\n")
+        try project.write("Kit/occupied", "do not overwrite")
+        await #expect(throws: (any Error).self) { try await reopened.restore(transactionID: id) }
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("Kit/occupied"))
+        try FileManager.default.removeItem(at: project.url.appendingPathComponent("Kit"))
+        try await reopened.restore(transactionID: id)
+        #expect(try String(contentsOf: project.url.appendingPathComponent("Kit/Sources/A.swift"), encoding: .utf8) == "let answer = 42\n")
+        #expect(try await reopened.pendingTransactions().isEmpty)
+    }
+
+    @Test func localPodDirectoryMoveReviewsAppliesAndRestoresDurably() async throws {
+        let project = try TestDirectory(), storage = try TestDirectory()
+        defer { project.remove(); storage.remove() }
+        try project.write("Podfile", "pod 'Kit', :path => 'Kit'\n")
+        try project.write("Kit/Kit.podspec", "Pod::Spec.new do |s|\n  s.name = 'Kit'\nend\n")
+        let tool = PodPathMoveTool(storageDirectory: storage.url)
+        let approval = try await tool.prepare(root: project.url, source: "Kit", destination: "RenamedKit")
+        #expect(approval.source == "Kit")
+        #expect(approval.destination == "RenamedKit")
+        #expect(approval.previews.count == 1)
+        #expect(approval.previews.first?.replacement == Data("pod 'Kit', :path => 'RenamedKit'\n".utf8))
+        #expect(FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit").path))
+        let transaction = try await tool.confirm(id: approval.id)
+        #expect(!FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit").path))
+        #expect(FileManager.default.fileExists(atPath: project.url.appendingPathComponent("RenamedKit/Kit.podspec").path))
+        #expect(try Data(contentsOf: project.url.appendingPathComponent("Podfile")) == Data("pod 'Kit', :path => 'RenamedKit'\n".utf8))
+        let reopened = PodPathMoveTool(storageDirectory: storage.url)
+        #expect(try await reopened.pendingTransactions() == [transaction])
+        try await reopened.restore(transactionID: transaction)
+        try await reopened.restore(transactionID: transaction)
+        #expect(try Data(contentsOf: project.url.appendingPathComponent("Podfile")) == Data("pod 'Kit', :path => 'Kit'\n".utf8))
+        #expect(FileManager.default.fileExists(atPath: project.url.appendingPathComponent("Kit/Kit.podspec").path))
+        #expect(!FileManager.default.fileExists(atPath: project.url.appendingPathComponent("RenamedKit").path))
+    }
+
     @Test(arguments: [false, true]) func discardDuringConfirmationPreflightCannotWriteOrRepublishApproval(duringConfirmation: Bool) async throws {
         let project = try TestDirectory(), storage = try TestDirectory()
         defer { project.remove(); storage.remove() }
