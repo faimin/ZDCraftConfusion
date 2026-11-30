@@ -134,12 +134,12 @@ struct PodRenamePanelView: View {
             Toggle("移动本地目录（独立审批）", isOn: $model.useDirectoryMove)
                 .disabled(model.busy)
             Text(model.useDirectoryMove
-                 ? "仅支持项目根下单个本地 Pod 目录移动，并同步单条字面量 Podfile :path。保留 podspec 文件名和模块名；不运行 Ruby、pod install、构建或远程依赖操作。事务可恢复，但目录移动与 Podfile 更新不是全目录原子提交。"
+                 ? "仅支持项目根内单个本地 Pod 目录移动（相对路径 1–4 级，如 LocalPods/Kit → Vendor/Kit；目标父目录须已存在，不会自动创建），并同步单条字面量 Podfile :path。嵌套路径会绑定源与目标父目录身份，被替换则阻断移动与恢复。保留 podspec 文件名和模块名；不运行 Ruby、pod install、构建或远程依赖操作。事务可恢复，但目录移动与 Podfile 更新不是全目录原子提交。"
                  : "仅接受单引号字面量 Podfile/:path 与简化 podspec；更新受支持 import。目录及 podspec 文件名保持不变，远端只读。不执行 Ruby、下载依赖或运行构建；其他引用、复杂配置会阻断，不代表完整 Pod 重命名验收。")
                 .font(.caption).foregroundStyle(.secondary)
-            TextField("原 Pod 名称", text: $model.oldName)
+            TextField(model.useDirectoryMove ? "原目录（相对项目根）" : "原 Pod 名称", text: $model.oldName)
                 .disabled(model.busy)
-            TextField("新 Pod 名称", text: $model.newName)
+            TextField(model.useDirectoryMove ? "新目录（相对项目根）" : "新 Pod 名称", text: $model.newName)
                 .disabled(model.busy)
             Button("扫描并审阅变更…") { acceptsRisk = false; Task { await model.prepare(root: root) } }.disabled(model.busy)
             if model.busy { ProgressView() }

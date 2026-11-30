@@ -24,7 +24,9 @@ public struct PodPathMoveTransactionSummary: Identifiable, Sendable, Equatable {
     public let destination: String
 }
 
-/// Restricted top-level directory move, independently journaled for explicit recovery.
+/// Restricted local Pod directory move, independently journaled for explicit recovery.
+/// Paths have 1...4 safe components; parents must already exist, are never created, and
+/// their identities are bound for nested paths (schema 2). Top-level moves keep schema 1.
 /// Does not rename modules/spec files or run Ruby, dependency tools or project scripts.
 public actor PodPathMoveTool {
     private struct Identity: Codable, Equatable {
@@ -43,6 +45,8 @@ public actor PodPathMoveTool {
         let original: Data
         let replacement: Data
         var restored = false
+        var sourceParentIdentity: Identity? = nil
+        var destinationParentIdentity: Identity? = nil
     }
     private let storage: URL
     private let afterMove: @Sendable () throws -> Void
@@ -60,10 +64,12 @@ public actor PodPathMoveTool {
     public func prepare(root: URL, source: String, destination: String) async throws -> PodPathMoveApproval {
         pending = nil
         try Task.checkCancellation()
-        guard safe(source), safe(destination), source.lowercased() != destination.lowercased() else { throw ChangeError.invalidJournal }
+        guard distinct(source, destination) else { throw ChangeError.invalidJournal }
         let root = root.standardizedFileURL
         let rootIdentity = try identity(root)
         guard !storage.path.hasPrefix(root.path + "/"), storage != root else { throw ChangeError.invalidJournal }
+        let nested = source.contains("/") || destination.contains("/")
+        let parents = nested ? (try identity(parent(root, source)), try identity(parent(root, destination))) : nil
         try absent(root.appendingPathComponent(destination))
         let directory = root.appendingPathComponent(source)
         let directoryIdentity = try identity(directory)
@@ -73,8 +79,13 @@ public actor PodPathMoveTool {
         let replacement = try rewrite(original, source: source, destination: destination)
         let approval = PodPathMoveApproval(id: UUID(), root: root, source: source, destination: destination,
             previews: [.init(relativePath: "Podfile", original: original, replacement: replacement)])
-        let journal = Journal(id: UUID(), root: root, rootIdentity: rootIdentity, directoryIdentity: directoryIdentity,
+        var journal = Journal(id: UUID(), root: root, rootIdentity: rootIdentity, directoryIdentity: directoryIdentity,
             source: source, destination: destination, tree: tree, original: original, replacement: replacement)
+        if let parents {
+            journal.schemaVersion = 2
+            journal.sourceParentIdentity = parents.0
+            journal.destinationParentIdentity = parents.1
+        }
         try verify(journal, at: source)
         pending = (approval, journal)
         return approval
@@ -151,7 +162,22 @@ public actor PodPathMoveTool {
     }
 
     private func safe(_ value: String) -> Bool {
-        value.utf8.count <= 100 && value.range(of: "^[A-Za-z][A-Za-z0-9_-]*$", options: .regularExpression) != nil
+        value.utf8.count <= 200 && value.range(of: "^[A-Za-z][A-Za-z0-9_-]{0,99}(/[A-Za-z][A-Za-z0-9_-]{0,99}){0,3}$", options: .regularExpression) != nil
+    }
+    /// Neither path may equal (case-insensitively) or contain the other.
+    private func distinct(_ source: String, _ destination: String) -> Bool {
+        guard safe(source), safe(destination) else { return false }
+        let a = source.lowercased(), b = destination.lowercased()
+        return a != b && !a.hasPrefix(b + "/") && !b.hasPrefix(a + "/")
+    }
+    private func parent(_ root: URL, _ path: String) -> URL {
+        root.appendingPathComponent(path).deletingLastPathComponent().standardizedFileURL
+    }
+    /// Nested journals re-verify that both parent directories are the reviewed ones.
+    private func verifyParents(_ journal: Journal) throws {
+        guard let source = journal.sourceParentIdentity, let destination = journal.destinationParentIdentity else { return }
+        guard try identity(parent(journal.root, journal.source)) == source,
+              try identity(parent(journal.root, journal.destination)) == destination else { throw ChangeError.conflict("parent") }
     }
     private func exists(_ url: URL) -> Bool {
         (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
@@ -210,6 +236,7 @@ public actor PodPathMoveTool {
         return result
     }
     private func verify(_ journal: Journal, at path: String) throws {
+        try verifyParents(journal)
         guard try identity(journal.root) == journal.rootIdentity,
               try identity(journal.root.appendingPathComponent(path)) == journal.directoryIdentity,
               try inventory(journal.root.appendingPathComponent(path)) == journal.tree else { throw ChangeError.conflict(path) }
@@ -237,8 +264,11 @@ public actor PodPathMoveTool {
     private func load(_ id: UUID) throws -> Journal {
         _ = try identity(storage)
         let journal = try JSONDecoder().decode(Journal.self, from: readJournal(storage.appendingPathComponent(id.uuidString + ".json")))
-        guard journal.schemaVersion == 1, journal.id == id, safe(journal.source), safe(journal.destination),
-              journal.source.lowercased() != journal.destination.lowercased(), journal.tree.count <= 1000,
+        let nested = journal.source.contains("/") || journal.destination.contains("/")
+        let parentsBound = journal.sourceParentIdentity != nil && journal.destinationParentIdentity != nil
+        let parentsAbsent = journal.sourceParentIdentity == nil && journal.destinationParentIdentity == nil
+        guard (journal.schemaVersion == 1 && !nested && parentsAbsent) || (journal.schemaVersion == 2 && nested && parentsBound),
+              journal.id == id, distinct(journal.source, journal.destination), journal.tree.count <= 1000,
               journal.original.count <= 1_048_576, journal.replacement.count <= 1_048_576,
               try rewrite(journal.original, source: journal.source, destination: journal.destination) == journal.replacement,
               !storage.path.hasPrefix(journal.root.path + "/"), storage != journal.root else { throw ChangeError.invalidJournal }
