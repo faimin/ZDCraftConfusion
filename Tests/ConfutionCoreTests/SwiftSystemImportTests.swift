@@ -61,4 +61,21 @@ import Testing
             }
         }
     }
+
+    @Test func escapedNamesAndRuntimeLookupAPIsBlockRenaming() async throws {
+        let project = try TestDirectory()
+        defer { project.remove() }
+        try project.write("A.swift", "final class Foo {}\nfunc label() -> String { \"F\\u{6F}o\" }\n")
+        await #expect(throws: SwiftSymbolError.ambiguousReference) {
+            try await SwiftSymbolTool().generate(snapshot: try await ProjectScanner().scan(root: project.url), kind: .classes, prefix: "CF_")
+        }
+        for source in ["import Foundation\nfinal class Foo {}\nfunc find() -> AnyClass? { NSClassFromString(\"Fo\" + \"o\") }\n",
+                       "import Foundation\nfinal class Foo {}\nfunc find() -> AnyClass? { Bundle.main.classNamed(\"x\") }\n",
+                       "import Foundation\nfinal class Foo { func run() {} }\nfunc name() -> String { NSStringFromSelector(Selector((\"run\"))) }\n"] {
+            try project.write("A.swift", source)
+            await #expect(throws: SwiftSymbolError.unsupported) {
+                try await SwiftSymbolTool().generate(snapshot: try await ProjectScanner().scan(root: project.url), kind: .classes, prefix: "CF_")
+            }
+        }
+    }
 }

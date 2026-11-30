@@ -110,6 +110,16 @@ struct RefactorChunkingTests {
         #expect(RefactorChunking.segments(a + b, relativePath: "a.dart") == [a, b])
     }
 
+    @Test func ambiguousSwiftSlashRefusesAndObjectiveCEndStaysAttachedAcrossBlankLines() throws {
+        // A bare `/` that may open a regex literal could hide braces: refuse rather than guess.
+        #expect(RefactorChunking.segments("struct P {\n    let r = /}/\n    func f() {}\n}\n", relativePath: "P.swift") == nil)
+        #expect(RefactorChunking.segments("let r = #/a}b/#\n", relativePath: "P.swift") == nil)
+        let division = "func half(_ x: Int) -> Int {\n    x / 2\n}\n\nfunc third(_ x: Int) -> Int { x /= 3; return x }\n"
+        #expect(RefactorChunking.segments(division, relativePath: "D.swift")?.joined() == division)
+        let oc = "@implementation A\n- (void)a {\n}\n\n@end\n"
+        #expect(RefactorChunking.segments(oc, relativePath: "A.m") == [oc])
+    }
+
     @Test func coordinatorSendsChunksInOrderAndKeepsSmallFilesLegacy() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

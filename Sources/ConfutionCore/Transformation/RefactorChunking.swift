@@ -86,6 +86,8 @@ public struct RefactorChunking: Sendable, Equatable {
         guard let language = language(for: relativePath) else { return nil }
         var scanner = BoundaryScanner(bytes: Array(source.utf8), language: language)
         let cuts = scanner.cuts()
+        // A Swift `/` that may open a regex literal can hide brackets; refuse instead of guessing.
+        guard !scanner.ambiguous else { return nil }
         var result: [String] = []
         var start = 0
         let bytes = scanner.bytes
@@ -101,6 +103,7 @@ private struct BoundaryScanner {
     let bytes: [UInt8]
     let language: RefactorChunking.Language
     var i = 0
+    private(set) var ambiguous = false
 
     init(bytes: [UInt8], language: RefactorChunking.Language) { self.bytes = bytes; self.language = language }
 
@@ -123,6 +126,7 @@ private struct BoundaryScanner {
         var lineTouchedDepth = false
         var lineClosedConditional = false
         var lastSignificant: UInt8?
+        var lastContentEnd = 0
         while i < bytes.count {
             let c = bytes[i]
             if c == UInt8(ascii: "\n") {
@@ -131,6 +135,7 @@ private struct BoundaryScanner {
                    lineBlank || lineTouchedDepth || lineClosedConditional || lastSignificant == UInt8(ascii: ";") {
                     cuts.append(i)
                 }
+                if !lineBlank { lastContentEnd = i }
                 lineStart = i
                 lineBlank = true
                 lineTouchedDepth = braces > 0
@@ -142,7 +147,10 @@ private struct BoundaryScanner {
             if skipComment() { lineBlank = false; continue }
             if lineBlank {
                 lineBlank = false
-                if language == .objectiveC, matches("@end", at: i), cuts.last == lineStart { cuts.removeLast() }
+                if language == .objectiveC, matches("@end", at: i) {
+                    // Keep `@end` with the preceding content even across blank lines.
+                    while let last = cuts.last, last >= lastContentEnd { cuts.removeLast() }
+                }
                 if c == UInt8(ascii: "#"), language != .dart, let directive = directive() {
                     switch directive {
                     case "if", "ifdef", "ifndef": conditional += 1
@@ -155,6 +163,7 @@ private struct BoundaryScanner {
                 }
             }
             if skipString() { lastSignificant = UInt8(ascii: "\""); continue }
+            noteSlash()
             switch c {
             case UInt8(ascii: "{"):
                 depth += 1
@@ -171,6 +180,14 @@ private struct BoundaryScanner {
             i += 1
         }
         return cuts
+    }
+
+    /// Swift: a `/` not followed by whitespace or `=` may start a regex literal (`/}/`, `#/…/#`).
+    private mutating func noteSlash() {
+        guard language == .swift, bytes[i] == UInt8(ascii: "/") else { return }
+        if let next = at(1), [UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "="), UInt8(ascii: "\n"), UInt8(ascii: "\r")].contains(next) { return }
+        if at(1) == nil { return }
+        ambiguous = true
     }
 
     private func directive() -> String? {
@@ -294,6 +311,7 @@ private struct BoundaryScanner {
         var nesting = 0
         while i < bytes.count {
             if skipComment() || skipString() { continue }
+            noteSlash()
             let c = bytes[i]
             i += 1
             switch c {

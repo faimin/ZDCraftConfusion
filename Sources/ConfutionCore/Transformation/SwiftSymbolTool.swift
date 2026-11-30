@@ -61,7 +61,8 @@ public actor SwiftSymbolTool {
             let lexical = try lex(data, stringWords: &stringWords)
             let imports = try leadingSystemImports(data, lexical)
             let prohibited: Set<String> = ["import", "macro", "protocol", "override", "dynamic", "public", "open", "objc", "extension", "typealias"]
-            guard !lexical.dropFirst(imports).contains(where: { prohibited.contains($0.text) }) else { throw SwiftSymbolError.unsupported }
+            guard !lexical.dropFirst(imports).contains(where: { prohibited.contains($0.text) }),
+                  !lexical.contains(where: { Self.runtimeLookups.contains($0.text) }) else { throw SwiftSymbolError.unsupported }
             sources.append(data); tokens.append(lexical)
         }
         let scopeHash = FileDigest.sha256(Data(files.map { "\($0.relativePath.utf8.count):\($0.relativePath):\($0.sha256)" }.joined(separator: "\n").utf8))
@@ -199,6 +200,12 @@ public actor SwiftSymbolTool {
         return .init(mapping: .init(schemaVersion: 1, kind: kind, scopeSHA256: scopeHash, entries: entries), candidates: candidates)
     }
 
+    /// String-to-symbol runtime lookups: a name can be assembled at runtime (concatenation,
+    /// formatting), which no lexical check can follow, so any use refuses the whole scope.
+    private static let runtimeLookups: Set<String> = ["NSClassFromString", "NSSelectorFromString", "NSProtocolFromString",
+        "NSStringFromClass", "NSStringFromSelector", "NSStringFromProtocol", "Selector", "classNamed",
+        "objc_getClass", "objc_lookUpClass", "objc_getProtocol", "objc_getRequiredClass", "sel_registerName", "sel_getUid", "dlsym"]
+
     /// SDK modules whose Swift overlays add no Objective-C runtime UI surface to this profile.
     private static let systemModules: Set<String> = ["Swift", "Foundation", "Dispatch", "Darwin"]
 
@@ -270,16 +277,20 @@ public actor SwiftSymbolTool {
                     let c = bytes[index]
                     if c == 34 { flush(); index += 1; break }
                     if c == 92 {
-                        flush()
                         guard index + 1 < bytes.count else { throw SwiftSymbolError.unsupported }
                         let escaped = bytes[index + 1]
-                        if [48, 92, 116, 110, 114, 34, 39].contains(escaped) { index += 2; continue }
+                        if [48, 92, 116, 110, 114, 34, 39].contains(escaped) { flush(); index += 2; continue }
                         guard escaped == 117, index + 2 < bytes.count, bytes[index + 2] == 123 else { throw SwiftSymbolError.unsupported }
                         var cursor = index + 3, digits = 0
                         while cursor < bytes.count, digits < 8, (48...57).contains(bytes[cursor]) || (65...70).contains(bytes[cursor]) || (97...102).contains(bytes[cursor]) {
                             cursor += 1; digits += 1
                         }
-                        guard digits > 0, cursor < bytes.count, bytes[cursor] == 125 else { throw SwiftSymbolError.unsupported }
+                        guard digits > 0, cursor < bytes.count, bytes[cursor] == 125,
+                              let value = UInt32(String(decoding: bytes[(index + 3)..<cursor], as: UTF8.self), radix: 16) else { throw SwiftSymbolError.unsupported }
+                        // Decode so an escaped identifier character cannot split a word (`F\u{6F}o` is `Foo`).
+                        if value < 128, value == 95 || (65...90).contains(value) || (97...122).contains(value) || (48...57).contains(value) {
+                            word.append(UInt8(value))
+                        } else { flush() }
                         index = cursor + 1
                         continue
                     }

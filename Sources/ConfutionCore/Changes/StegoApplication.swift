@@ -45,7 +45,7 @@ public actor StegoApplication {
             maxTotalBytes: 2 * StegoShard.maxAggregateCarrierBytes)
         try Task.checkCancellation()
         for preview in previews {
-            // The project file must already be an unpayloaded carrier of the same format.
+            // The project file must already be a structurally valid carrier of the same format.
             guard StegoCarrier.format(of: preview.original) == StegoCarrier.format(of: preview.replacement) else { throw StegoError.invalidCarrier }
             _ = try StegoCarrier.capacity(of: preview.original)
         }

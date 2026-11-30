@@ -279,7 +279,7 @@ struct RefactorPanelView: View {
 
 struct ChunkingSummary: View {
     let chunking: RefactorChunking
-    static let help = "超过上限的 Swift/Objective-C/Dart 文件仅在词法顶层边界（空行、闭合的大括号块、分号或最外层 #if 结束处）切分并依次发送；每段只看到本段内容，跨段一致性不保证。单个顶层结构超限或其他文件类型则不发送该文件。按 UTF-8 字节计，不是模型 token。"
+    static let help = "超过上限的 Swift/Objective-C/Dart 文件仅在词法顶层边界（空行、闭合的大括号块、分号或最外层 #if 结束处）切分并依次发送；每段只看到本段内容，跨段一致性不保证。单个顶层结构超限、其他文件类型，或 Swift 中可能是正则字面量的 `/`（如 a/b、/…/、#/…/#），都会使该文件不发送。按 UTF-8 字节计，不是模型 token。"
 
     var body: some View {
         if let bytes = chunking.maxChunkBytes {
