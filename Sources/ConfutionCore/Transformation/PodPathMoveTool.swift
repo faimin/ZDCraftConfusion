@@ -9,6 +9,14 @@ public struct PodPathMoveApproval: Identifiable, Sendable {
     public let previews: [ChangePreview]
 }
 
+public struct PodPathMoveRecovery: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let root: URL
+    public let source: String
+    public let destination: String
+    public let reviewID: UUID
+}
+
 /// Restricted top-level directory move, independently journaled for explicit recovery.
 /// Does not rename modules/spec files or run Ruby, dependency tools or project scripts.
 public actor PodPathMoveTool {
@@ -117,6 +125,15 @@ public actor PodPathMoveTool {
                 guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
                 return try load(id).restored ? nil : id
             }.sorted { $0.uuidString < $1.uuidString }
+    }
+
+    /// Reads scope only; restore revalidates the journal and complete tree before writing.
+    public func recovery(transactionID: UUID, root: URL) throws -> PodPathMoveRecovery {
+        let journal = try load(transactionID)
+        guard !journal.restored, journal.root == root.standardizedFileURL,
+              try identity(root.standardizedFileURL) == journal.rootIdentity else { throw ChangeError.invalidJournal }
+        return .init(id: journal.id, root: root.standardizedFileURL, source: journal.source,
+                     destination: journal.destination, reviewID: UUID())
     }
 
     private func safe(_ value: String) -> Bool {

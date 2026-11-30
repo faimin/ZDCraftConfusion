@@ -2,13 +2,14 @@ import SwiftUI
 import ConfutionCore
 
 @MainActor @Observable final class PodRenamePanelModel {
-    var oldName = ""
-    var newName = ""
+    var oldName = "" { didSet { if oldName != oldValue { reset() } } }
+    var newName = "" { didSet { if newName != oldValue { reset() } } }
     var approval: PodRenameApproval?
-    var useDirectoryMove = false
+    var useDirectoryMove = false { didSet { if useDirectoryMove != oldValue { reset() } } }
     var moveApproval: PodPathMoveApproval?
     var moveTransaction: UUID?
     var moveRecoveryIDs: [UUID] = []
+    var moveRecoveryApproval: PodPathMoveRecovery?
     var busy = false
     private var committing = false
     var status = "仅静态本地 Pod 逻辑/模块名改写，不执行 Ruby 或 pod install。"
@@ -57,21 +58,47 @@ import ConfutionCore
             status = "已备份并移动本地 Pod 目录；未运行 pod install/工程构建，可在恢复中恢复。"
         } catch { status = "目录移动停止；未覆盖外部修改，请检查任务与恢复。" }
     }
-    func restoreMove(transactionID: UUID) async throws {
-        try await moveTool.restore(transactionID: transactionID)
-        moveRecoveryIDs = try await moveTool.pendingTransactions()
-        moveTransaction = nil
-    }
     func refreshMoveRecovery() async {
-        do { moveRecoveryIDs = try await moveTool.pendingTransactions() }
-        catch { status = "移动恢复日志无法读取；未执行恢复。" }
-    }
-    func restoreLatestMove() async {
-        guard let id = moveRecoveryIDs.first else { return }
+        guard !busy else { return }
+        busy = true
+        let current = revision
+        defer { if revision == current { busy = false } }
         do {
-            try await moveTool.restore(transactionID: id)
+            let ids = try await moveTool.pendingTransactions()
+            guard revision == current else { return }
+            moveRecoveryIDs = ids
+        } catch {
+            guard revision == current else { return }
+            moveRecoveryIDs = []
+            status = "移动恢复日志无法读取；未执行恢复。"
+        }
+    }
+    func reviewMoveRecovery(transactionID: UUID, root: URL) async {
+        guard !busy else { return }
+        reset(); busy = true
+        let current = revision
+        defer { if revision == current { busy = false } }
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        do {
+            let item = try await moveTool.recovery(transactionID: transactionID, root: root)
+            guard revision == current else { return }
+            moveRecoveryApproval = item
+        } catch { if revision == current { status = "无法审阅：请先打开该移动事务所属的原项目；日志或项目身份可能已变化。" } }
+    }
+    func confirmMoveRecovery(_ item: PodPathMoveRecovery, acknowledgesRisk: Bool) async {
+        guard acknowledgesRisk, !busy, moveRecoveryApproval == item else { return }
+        busy = true; committing = true
+        defer { busy = false; committing = false; moveRecoveryApproval = nil }
+        let access = item.root.startAccessingSecurityScopedResource()
+        defer { if access { item.root.stopAccessingSecurityScopedResource() } }
+        do {
+            let latest = try await moveTool.recovery(transactionID: item.id, root: item.root)
+            guard latest.source == item.source, latest.destination == item.destination else { return }
+            try await moveTool.restore(transactionID: item.id)
+            if moveTransaction == item.id { moveTransaction = nil }
             moveRecoveryIDs = try await moveTool.pendingTransactions()
-            status = "已恢复 Pod 目录移动事务 \(id)。"
+            status = "已恢复 Pod 目录移动事务 \(item.id)。"
         } catch { status = "移动恢复停止；外部修改或日志冲突未被覆盖。" }
     }
     func confirm(_ item: PodRenameApproval) async {
@@ -92,6 +119,7 @@ import ConfutionCore
         if let id = moveApproval?.id { Task { await moveTool.discard(id: id) } }
         approval = nil
         moveApproval = nil
+        moveRecoveryApproval = nil
     }
 }
 
@@ -110,7 +138,9 @@ struct PodRenamePanelView: View {
                  : "仅接受单引号字面量 Podfile/:path 与简化 podspec；更新受支持 import。目录及 podspec 文件名保持不变，远端只读。不执行 Ruby、下载依赖或运行构建；其他引用、复杂配置会阻断，不代表完整 Pod 重命名验收。")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("原 Pod 名称", text: $model.oldName)
+                .disabled(model.busy)
             TextField("新 Pod 名称", text: $model.newName)
+                .disabled(model.busy)
             Button("扫描并审阅变更…") { acceptsRisk = false; Task { await model.prepare(root: root) } }.disabled(model.busy)
             if model.busy { ProgressView() }
             Text(model.status).textSelection(.enabled)
@@ -118,16 +148,38 @@ struct PodRenamePanelView: View {
                 Button("刷新移动恢复") { Task { await model.refreshMoveRecovery() } }
                     .disabled(model.busy)
                 if !model.moveRecoveryIDs.isEmpty {
-                    Button("恢复最近移动") { Task { await model.restoreLatestMove() } }
-                        .disabled(model.busy)
                     Text("待恢复：\(model.moveRecoveryIDs.count)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            ScrollView {
+                ForEach(model.moveRecoveryIDs, id: \.self) { id in
+                    Button("审阅移动恢复 \(id.uuidString)…") {
+                        acceptsRisk = false
+                        Task { await model.reviewMoveRecovery(transactionID: id, root: root) }
+                    }.disabled(model.busy)
                 }
             }
             Spacer()
         }.padding(20)
             .onDisappear { model.reset() }
             .onChange(of: root) { _, _ in model.reset() }
-            .onChange(of: model.useDirectoryMove) { _, _ in model.reset() }
+            .sheet(item: $model.moveRecoveryApproval, onDismiss: { model.reset() }) { item in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("审阅 Pod 移动恢复").font(.title2)
+                    Text("事务：\(item.id.uuidString)").textSelection(.enabled)
+                    Text("项目：\(item.root.path)").textSelection(.enabled)
+                    Text("恢复方向：\(item.destination) → \(item.source)")
+                    Text("恢复原 Podfile :path 与目录位置，不运行 pod install。完整目录清单与文件内容会重新验证；外部修改会阻断，非原子操作中断后可能需要重试。日志明文保留。")
+                    Toggle("已核对项目、事务与方向，同意恢复。", isOn: $acceptsRisk)
+                    HStack {
+                        Button("取消", role: .cancel) { model.reset() }.disabled(model.busy)
+                        Spacer()
+                        Button("确认恢复", role: .destructive) {
+                            Task { await model.confirmMoveRecovery(item, acknowledgesRisk: acceptsRisk) }
+                        }.disabled(!acceptsRisk || model.busy)
+                    }
+                }.padding(24).frame(width: 720, height: 360).interactiveDismissDisabled(model.busy)
+            }
             .sheet(item: $model.approval, onDismiss: { model.reset() }) { item in
                 VStack(alignment: .leading, spacing: 12) {
                     Text("审阅 \(item.oldName) → \(item.newName)").font(.title2)
