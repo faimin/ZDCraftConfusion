@@ -153,3 +153,13 @@ RED test names explicit `useDirectoryMove`, separate move approval, acknowledgem
 Task 4c focused GREEN: native model test passed (0.027s), including independent approval, acknowledgement gate, same-journal recovery discovery/restore and reset invalidation. Full regression passed 342 tests (302 Core + 40 App). Latest Release package pending; no GUI/accessibility or shared recovery-list completion claim.
 
 Task 4c final evidence: latest focused 8 Core + 1 App tests passed; latest Release build/ad-hoc signature/Info.plist passed. Commit native bounded move review/recovery integration separately from Core primitive. GUI/accessibility/shared recovery-list and broad Pod semantics remain open.
+
+### Task 4d: Recovery discovery fault isolation (2026-11-30)
+
+Follow-up to `e6f2ffb` (panel review, 346 tests/Release build) and `8c5d09d` (workbench discovery, 347 tests/Release build). Those two revisions were built with `swift build -c release`, not newly packaged/signed or interactively accepted. Workbench integration is bounded; it does not complete native recovery acceptance, security-scoped root handling, approval lifetime/concurrency, journal hardening or general Pod semantics.
+
+Reproduced a concrete discovery regression: an isolated valid ChangeStore transaction plus one corrupt UUID-named Pod move journal produced an empty ordinary recovery list. New behavior test failed at `model.transactions == [id]`. Separate error handling now clears only the failed store's list and leaves the healthy store visible. The test also restores the healthy transaction and verifies exact original bytes. Focused WorkbenchHistoryModelTests: 7 passed. Full regression and packaged-app verification pending. No changes to log formats, no network/model/dependency operations, and no writes to real projects.
+
+Task 4d full regression: `rtk proxy swift test` passed 348 tests (302 Core in 441.271s + 46 App in 22.012s), including the discovery regression and exact-byte restore. Packaged-app verification remains pending; no production changes since this full run began.
+
+Task 4d package result: `rtk proxy bash scripts/build-app.sh` passed Release compilation (34.97s), local ad-hoc signing and Info.plist verification for the same production sources. No GUI/accessibility/security-scope acceptance or notarization claim. Recovery discovery fault isolation is ready as a focused fix; broader first-five-module scope remains open.

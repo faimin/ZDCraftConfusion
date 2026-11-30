@@ -4,6 +4,28 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct WorkbenchHistoryModelTests {
+    @Test func brokenPodJournalCannotHideHealthyFileRecovery() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("project")
+        let moves = base.appendingPathComponent("PodMoves")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: moves, withIntermediateDirectories: true)
+        let original = Data("original".utf8)
+        try original.write(to: root.appendingPathComponent("A.swift"))
+        let model = WorkbenchModel(storageDirectory: base, podMoveStorageDirectory: moves)
+        let id = try await model.changes.apply(ChangeSet(projectRoot: root, replacements: [
+            FileReplacement(relativePath: "A.swift", expectedOriginalSHA256: FileDigest.sha256(original), replacement: Data("changed".utf8))
+        ]))
+        try Data("broken".utf8).write(to: moves.appendingPathComponent(UUID().uuidString + ".json"))
+        await model.refreshRecovery()
+        #expect(model.transactions == [id])
+        #expect(model.podMoveRecoveries.isEmpty)
+        #expect(model.errorMessage != nil)
+        try await model.changes.restore(transactionID: id)
+        #expect(try Data(contentsOf: root.appendingPathComponent("A.swift")) == original)
+    }
+
     @Test func recoveryRefreshDiscoversIndependentPodMoveJournals() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = base.appendingPathComponent("project")

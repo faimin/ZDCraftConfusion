@@ -77,11 +77,12 @@ import ConfutionCore
         defer { recoveryRevision = UUID() }
         do {
             transactions = try await changes.pendingTransactions()
-            podMoveRecoveries = try await podMoves.pendingTransactionSummaries()
             let diagnostics = await changes.recoveryDiagnostics
             if !diagnostics.isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分事务记录无法读取。" }
         }
-        catch { transactions = []; podMoveRecoveries = []; errorMessage = "事务列表读取失败；未修改任何文件。" }
+        catch { transactions = []; errorMessage = "文件事务列表读取失败；未修改任何文件。" }
+        do { podMoveRecoveries = try await podMoves.pendingTransactionSummaries() }
+        catch { podMoveRecoveries = []; errorMessage = "Pod 移动事务列表读取失败；其他文件恢复事务仍可查看，未修改任何文件。" }
         await refreshHistory()
     }
 
