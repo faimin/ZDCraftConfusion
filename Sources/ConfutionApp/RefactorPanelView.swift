@@ -39,6 +39,10 @@ struct RefactorPanelView: View {
                 .disabled(model.busy)
             Text("仅向每个文件的提示词附加该文件中实际出现的名称；候选若减少任一名称的出现次数即拒绝。这是词法检查，不是语义证明；修改后需重新审阅发送范围。")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("自动保护动态/公开接口（Swift、Objective-C 词法启发式）", isOn: $model.detectsDynamicSurfaces)
+                .disabled(model.busy)
+            Text("从每个文件自身识别 @objc/IB/dynamic/public/open/override 声明、#selector、Objective-C 方法与属性等名称，只附加到该文件。不覆盖 Dart、KVC 字符串键、无标记的可选协议方法、Storyboard 引用及运行时拼接名称。")
+                .font(.caption).foregroundStyle(.secondary)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
                 Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy || model.loadingCheckpoints)
@@ -275,8 +279,14 @@ struct ProtectionSummary: View {
         if protection.isEmpty {
             Text("未设置受保护标识符。").font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("受保护标识符 \(protection.symbols.count) 个：\(protection.symbols.joined(separator: ", "))。仅附加到包含它们的文件；减少出现次数的候选会被拒绝，不代表语义保留。")
-                .font(.caption).textSelection(.enabled)
+            if !protection.symbols.isEmpty {
+                Text("受保护标识符 \(protection.symbols.count) 个：\(protection.symbols.joined(separator: ", "))。仅附加到包含它们的文件；减少出现次数的候选会被拒绝，不代表语义保留。")
+                    .font(.caption).textSelection(.enabled)
+            }
+            if protection.detectsDynamicSurfaces {
+                Text("已开启动态/公开接口自动保护：每个 Swift/Objective-C 文件在发送时从自身内容识别名称并附加到其提示词；属于词法启发式，可能遗漏或多保护。")
+                    .font(.caption)
+            }
         }
     }
 }

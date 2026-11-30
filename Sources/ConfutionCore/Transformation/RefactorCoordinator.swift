@@ -62,9 +62,10 @@ public actor RefactorCoordinator {
                 }
                 var output = ""
                 var completed = false
-                // Only names already present in this file are named; no cross-file disclosure.
+                // Only names present in or detected from this file are named; no cross-file disclosure.
+                let protectedNames = protection.isEmpty ? [] : protection.protectedNames(in: input, relativePath: path)
                 let request = GenerationRequest(modelID: provenance.modelID,
-                    systemPrompt: Self.systemPrompt + (protection.promptSuffix(for: input) ?? ""), input: input)
+                    systemPrompt: Self.systemPrompt + (RefactorProtection.promptSuffix(names: protectedNames) ?? ""), input: input)
                 for try await event in backend.generate(request) {
                     try Task.checkCancellation()
                     switch event {
@@ -78,9 +79,11 @@ public actor RefactorCoordinator {
                 guard completed else { throw ModelTransportError.truncatedStream }
                 candidate = try RefactorCandidate.extract(output: output, relativePath: path,
                     originalSHA256: file.sha256, provenance: provenance, maxOutputBytes: maxOutputBytes)
-                if !protection.isEmpty {
+                if !protectedNames.isEmpty {
                     guard let text = String(data: candidate.replacement.replacement, encoding: .utf8),
-                          protection.lost(original: input, candidate: text).isEmpty else { throw RefactorFailureKind.protectedSymbolChanged }
+                          RefactorProtection.lost(names: protectedNames, original: input, candidate: text).isEmpty else {
+                        throw RefactorFailureKind.protectedSymbolChanged
+                    }
                 }
                 guard candidate.replacement.replacement.count <= maxTotalCandidateBytes - retainedBytes else {
                     budgetExhausted = true

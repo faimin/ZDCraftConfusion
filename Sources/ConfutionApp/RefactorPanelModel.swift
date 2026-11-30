@@ -36,6 +36,10 @@ import ConfutionCore
     var protectedSymbolsText = "" {
         didSet { if oldValue != protectedSymbolsText { invalidatePendingSourceApprovals() } }
     }
+    /// Opt-in lexical detection of runtime/IB/public names; toggling revokes pending approvals.
+    var detectsDynamicSurfaces = false {
+        didSet { if oldValue != detectsDynamicSurfaces { invalidatePendingSourceApprovals() } }
+    }
     var resumeCheckpointText = ""
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
@@ -197,7 +201,7 @@ import ConfutionCore
     }
 
     private func parsedProtection() -> RefactorProtection? {
-        do { return try RefactorProtection.parse(protectedSymbolsText) }
+        do { return try RefactorProtection.parse(protectedSymbolsText, detectsDynamicSurfaces: detectsDynamicSurfaces) }
         catch {
             status = "受保护标识符无效：最多 256 个，以逗号或空白分隔，每个为 1–128 字节 ASCII 标识符且不可重复；未发送源码。"
             return nil

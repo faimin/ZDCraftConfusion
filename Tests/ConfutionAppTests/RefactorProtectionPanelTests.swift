@@ -36,4 +36,30 @@ import ConfutionCore
         #expect(model.status.contains("受保护标识符"))
         #expect(!model.busy && model.candidates.isEmpty)
     }
+
+    @Test func dynamicSurfaceToggleIsForwardedAndRevokesApproval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("@objc func keepMe() {}\n".utf8).write(to: root.appendingPathComponent("A.swift"))
+        let snapshot = try await ProjectScanner().scan(root: root)
+        let provider = ProviderConfiguration(name: "fixture", kind: .openAI, baseURL: URL(string: "https://example.invalid/v1")!, modelID: "fixture")
+        let model = RefactorPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")),
+            checkpointStore: RefactorCheckpointStore(directory: root.appendingPathComponent("checkpoints")))
+        model.providers = [provider]
+        model.providerID = provider.id
+        model.paths = ["A.swift"]
+        model.detectsDynamicSurfaces = true
+        await model.prepare(snapshot)
+        #expect(model.consent?.protection.detectsDynamicSurfaces == true)
+        #expect(model.consent?.protection.symbols.isEmpty == true)
+        model.detectsDynamicSurfaces = false
+        #expect(model.consent == nil)
+        model.providerWeights = [provider.id: 1]
+        model.detectsDynamicSurfaces = true
+        await model.prepareWeighted(snapshot)
+        #expect(model.weightedConsent?.protection.detectsDynamicSurfaces == true)
+        model.detectsDynamicSurfaces = false
+        #expect(model.weightedConsent == nil)
+    }
 }

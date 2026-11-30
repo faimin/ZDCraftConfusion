@@ -10,34 +10,53 @@ public enum RefactorProtectionError: Error, Sendable, Equatable {
 public struct RefactorProtection: Sendable, Equatable {
     public static let maxSymbols = 256
     public static let maxSymbolBytes = 128
-    public static let none = RefactorProtection(validated: [])
+    public static let none = RefactorProtection(validated: [], detects: false)
 
     /// Sorted, unique.
     public let symbols: [String]
+    /// Opt-in lexical over-approximation of runtime/IB/public names per Swift or Objective-C file.
+    public let detectsDynamicSurfaces: Bool
 
-    public init(symbols: [String]) throws {
+    public init(symbols: [String], detectsDynamicSurfaces: Bool = false) throws {
         guard symbols.count <= Self.maxSymbols else { throw RefactorProtectionError.tooManySymbols }
         guard Set(symbols).count == symbols.count, symbols.allSatisfy(Self.isValid) else {
             throw RefactorProtectionError.invalidSymbol
         }
-        self.init(validated: symbols.sorted())
+        self.init(validated: symbols.sorted(), detects: detectsDynamicSurfaces)
     }
 
-    private init(validated: [String]) { symbols = validated }
+    private init(validated: [String], detects: Bool) {
+        symbols = validated
+        detectsDynamicSurfaces = detects
+    }
 
     /// Comma/whitespace separated list; empty text yields `.none`.
-    public static func parse(_ text: String) throws -> RefactorProtection {
+    public static func parse(_ text: String, detectsDynamicSurfaces: Bool = false) throws -> RefactorProtection {
         guard text.utf8.count <= maxSymbols * (maxSymbolBytes + 2) else { throw RefactorProtectionError.tooManySymbols }
         let names = text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
-        return try RefactorProtection(symbols: names)
+        return try RefactorProtection(symbols: names, detectsDynamicSurfaces: detectsDynamicSurfaces)
     }
 
-    public var isEmpty: Bool { symbols.isEmpty }
+    public var isEmpty: Bool { symbols.isEmpty && !detectsDynamicSurfaces }
 
-    /// Legacy provenance is unchanged without protection; otherwise binds the exact list.
+    /// Legacy provenance is unchanged without protection; otherwise binds the exact list and detection mode.
     public func templateVersion(base: String) -> String {
-        guard !isEmpty else { return base }
-        return base + "+protect-" + FileDigest.sha256(Data(symbols.joined(separator: "\n").utf8))
+        var version = base
+        if !symbols.isEmpty { version += "+protect-" + FileDigest.sha256(Data(symbols.joined(separator: "\n").utf8)) }
+        if detectsDynamicSurfaces { version += "+surfaces-v1" }
+        return version
+    }
+
+    /// Lexically detected names for a Swift/Objective-C file; empty for other languages.
+    public static func detectedSurfaces(in source: String, relativePath: String) -> [String] {
+        DynamicSurfaceDetector.detect(in: source, relativePath: relativePath)
+    }
+
+    /// Explicit names present in this file plus, when enabled, names detected from it. Sorted.
+    public func protectedNames(in source: String, relativePath: String) -> [String] {
+        var names = Set(present(in: source))
+        if detectsDynamicSurfaces { names.formUnion(Self.detectedSurfaces(in: source, relativePath: relativePath)) }
+        return names.sorted()
     }
 
     /// Listed names occurring as complete identifier tokens, sorted.
@@ -46,23 +65,29 @@ public struct RefactorProtection: Sendable, Equatable {
         return symbols.filter { counts[$0, default: 0] > 0 }
     }
 
-    /// Names whose occurrence count decreased from original to candidate, sorted.
+    /// Explicit names whose occurrence count decreased from original to candidate, sorted.
     public func lost(original: String, candidate: String) -> [String] {
-        guard !isEmpty else { return [] }
-        let before = occurrences(in: original), after = occurrences(in: candidate)
-        return symbols.filter { after[$0, default: 0] < before[$0, default: 0] }
+        Self.lost(names: symbols, original: original, candidate: candidate)
     }
 
-    /// Prompt suffix naming only identifiers present in this file; nil when none apply.
-    func promptSuffix(for source: String) -> String? {
-        let names = present(in: source)
+    /// Names whose occurrence count decreased from original to candidate, sorted.
+    public static func lost(names: [String], original: String, candidate: String) -> [String] {
+        guard !names.isEmpty else { return [] }
+        let before = occurrences(of: names, in: original), after = occurrences(of: names, in: candidate)
+        return names.sorted().filter { after[$0, default: 0] < before[$0, default: 0] }
+    }
+
+    /// Prompt suffix for exactly these names; nil when none apply.
+    static func promptSuffix(names: [String]) -> String? {
         guard !names.isEmpty else { return nil }
         return "\nProtected identifiers (keep every occurrence spelled exactly): " + names.joined(separator: ", ")
     }
 
-    private func occurrences(in text: String) -> [String: Int] {
-        guard !isEmpty else { return [:] }
-        let wanted = Set(symbols)
+    private func occurrences(in text: String) -> [String: Int] { Self.occurrences(of: symbols, in: text) }
+
+    private static func occurrences(of names: [String], in text: String) -> [String: Int] {
+        guard !names.isEmpty else { return [:] }
+        let wanted = Set(names)
         var counts: [String: Int] = [:]
         var token = String.UnicodeScalarView()
         func flush() {
@@ -73,7 +98,7 @@ public struct RefactorProtection: Sendable, Equatable {
             }
         }
         for scalar in text.unicodeScalars {
-            if scalar == "_" || scalar == "$" || CharacterSet.alphanumerics.contains(scalar) {
+            if DynamicSurfaceDetector.isIdentifierScalar(scalar) {
                 token.append(scalar)
             } else {
                 flush()
