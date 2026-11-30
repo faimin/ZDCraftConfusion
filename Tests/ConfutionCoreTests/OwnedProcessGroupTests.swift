@@ -25,9 +25,12 @@ struct OwnedProcessGroupTests {
         for noisy in [false, true] {
             let directory = try TestDirectory()
             defer { directory.remove() }
+            // The descendant may write only after the runner has returned and the test releases it.
+            // Timeouts are observed at cooperative polling points, so a starved executor can delay
+            // cleanup well past any fixed sleep (reproduced: 200 ms timeout cleaned up after ~3 s).
             let script = try directory.write("fixture", """
             #!/bin/sh
-            (/bin/sleep 1; echo survived > escaped) &
+            (while [ ! -f release ]; do /bin/sleep 0.01; done; echo survived > escaped) &
             \(noisy ? "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done" : "wait")
             """)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -35,6 +38,7 @@ struct OwnedProcessGroupTests {
                 try await OwnedProcessRunner.run(executable: script, arguments: [], directory: directory.url,
                     maxOutputBytes: 128, timeout: noisy ? .seconds(5) : .milliseconds(200), isolateProcessGroup: true)
             }
+            try directory.write("release", "release\n")
             try await Task.sleep(for: .milliseconds(1200))
             #expect(!FileManager.default.fileExists(atPath: directory.url.appendingPathComponent("escaped").path))
         }
