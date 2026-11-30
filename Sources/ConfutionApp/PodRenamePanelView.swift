@@ -2,14 +2,17 @@ import SwiftUI
 import ConfutionCore
 
 @MainActor @Observable final class PodRenamePanelModel {
-    var oldName = "" { didSet { if oldName != oldValue { reset() } } }
-    var newName = "" { didSet { if newName != oldValue { reset() } } }
+    var oldName = "" { didSet { if oldName != oldValue { reset(); pendingSpecRename = nil } } }
+    var newName = "" { didSet { if newName != oldValue { reset(); pendingSpecRename = nil } } }
     var approval: PodRenameApproval?
-    var useDirectoryMove = false { didSet { if useDirectoryMove != oldValue { reset() } } }
+    var useDirectoryMove = false { didSet { if useDirectoryMove != oldValue { reset(); pendingSpecRename = nil } } }
     var moveApproval: PodPathMoveApproval?
     var moveTransaction: UUID?
     var moveRecoveryIDs: [UUID] = []
     var moveRecoveryApproval: PodPathMoveRecovery?
+    /// Set after a successful logical rename; CocoaPods still needs `<new>.podspec` under `:path`.
+    struct SpecRename: Equatable { let root: URL; let localPath: String; let oldName: String; let newName: String }
+    var pendingSpecRename: SpecRename?
     var busy = false
     private var committing = false
     var status = "仅静态本地 Pod 逻辑/模块名改写，不执行 Ruby 或 pod install。"
@@ -30,7 +33,7 @@ import ConfutionCore
     }
     func prepare(root: URL) async {
         guard !busy else { return }
-        reset(); busy = true
+        reset(); pendingSpecRename = nil; busy = true
         let current = revision, old = oldName, new = newName
         defer { if revision == current { busy = false } }
         let access = root.startAccessingSecurityScopedResource()
@@ -47,6 +50,23 @@ import ConfutionCore
             approval = item
         } catch { if revision == current { status = "未生成：复杂 Ruby、远端/越界路径、重名、未知引用或扫描不完整，需人工处理。" } }
     }
+    func prepareSpecRename(root: URL) async {
+        guard !busy, let spec = pendingSpecRename, spec.root.standardizedFileURL == root.standardizedFileURL.resolvingSymlinksInPath() ||
+              spec.root.standardizedFileURL == root.standardizedFileURL else { return }
+        revision = UUID()
+        if let id = moveApproval?.id { Task { await moveTool.discard(id: id) } }
+        moveApproval = nil
+        busy = true
+        let current = revision
+        defer { if revision == current { busy = false } }
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        do {
+            let item = try await moveTool.prepareSpecRename(root: root, localPath: spec.localPath, oldName: spec.oldName, newName: spec.newName)
+            guard revision == current else { await moveTool.discard(id: item.id); return }
+            moveApproval = item
+        } catch { if revision == current { status = "无法准备 podspec 重命名：Podfile 或 podspec 已变化、目标文件已存在或路径不受支持。" } }
+    }
     func confirmMove(_ item: PodPathMoveApproval, acknowledgesRisk: Bool) async {
         guard acknowledgesRisk, !busy, moveApproval?.id == item.id else { return }
         busy = true; committing = true
@@ -55,7 +75,12 @@ import ConfutionCore
         defer { if access { item.root.stopAccessingSecurityScopedResource() } }
         do {
             moveTransaction = try await moveTool.confirm(id: item.id)
-            status = "已备份并移动本地 Pod 目录；未运行 pod install/工程构建，可在恢复中恢复。"
+            if item.source.hasSuffix(".podspec") {
+                pendingSpecRename = nil
+                status = "已重命名 podspec 文件（\(item.source) → \(item.destination)）并写入恢复日志；未运行 pod install/工程构建。"
+            } else {
+                status = "已备份并移动本地 Pod 目录；未运行 pod install/工程构建，可在恢复中恢复。"
+            }
         } catch { status = "目录移动停止；未覆盖外部修改，请检查任务与恢复。" }
     }
     func refreshMoveRecovery() async {
@@ -108,7 +133,11 @@ import ConfutionCore
         defer { busy = false; committing = false; approval = nil }
         let access = item.root.startAccessingSecurityScopedResource()
         defer { if access { item.root.stopAccessingSecurityScopedResource() } }
-        do { let id = try await tool.confirm(id: item.id); status = "已备份应用，事务 \(id)。未运行 pod install/工程构建；可在任务与恢复中恢复。" }
+        do {
+            let id = try await tool.confirm(id: item.id)
+            pendingSpecRename = .init(root: item.root, localPath: item.localPath, oldName: item.oldName, newName: item.newName)
+            status = "已备份应用，事务 \(id)。podspec 文件名仍为 \(item.oldName).podspec，可继续单独审阅重命名。未运行 pod install/工程构建；可在任务与恢复中恢复。"
+        }
         catch { status = "应用停止，可能部分提交；请检查任务与恢复。" }
     }
     func reset() {
@@ -142,6 +171,11 @@ struct PodRenamePanelView: View {
             TextField(model.useDirectoryMove ? "新目录（相对项目根）" : "新 Pod 名称", text: $model.newName)
                 .disabled(model.busy)
             Button("扫描并审阅变更…") { acceptsRisk = false; Task { await model.prepare(root: root) } }.disabled(model.busy)
+            if let spec = model.pendingSpecRename {
+                Button("审阅 podspec 文件重命名（\(spec.oldName).podspec → \(spec.newName).podspec）…") {
+                    acceptsRisk = false; Task { await model.prepareSpecRename(root: root) }
+                }.disabled(model.busy)
+            }
             if model.busy { ProgressView() }
             Text(model.status).textSelection(.enabled)
             HStack {
@@ -203,8 +237,10 @@ struct PodRenamePanelView: View {
             }
             .sheet(item: $model.moveApproval, onDismiss: { model.reset() }) { item in
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("审阅目录移动：\(item.source) → \(item.destination)").font(.title2)
-                    Text("仅 Podfile :path 改变；目录内容按冻结清单验证。podspec 文件名和模块名不变。")
+                    Text(item.source.hasSuffix(".podspec") ? "审阅 podspec 文件重命名：\(item.source) → \(item.destination)" : "审阅目录移动：\(item.source) → \(item.destination)").font(.title2)
+                    Text(item.source.hasSuffix(".podspec")
+                         ? "仅重命名文件，内容不变（下方显示无差异）；Podfile 与 s.name 须已是新名称。逻辑重命名事务需单独恢复；恢复顺序由你决定。"
+                         : "仅 Podfile :path 改变；目录内容按冻结清单验证。podspec 文件名和模块名不变。")
                     ForEach(item.previews) { preview in
                         DisclosureGroup(preview.relativePath) {
                             Text(diff(preview)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)

@@ -47,6 +47,10 @@ public actor PodPathMoveTool {
         var restored = false
         var sourceParentIdentity: Identity? = nil
         var destinationParentIdentity: Identity? = nil
+        /// nil: directory move (schema 1/2). "podspecRename": schema 3 single spec file rename.
+        var kind: String? = nil
+        var isSpecRename: Bool { kind == Self.specRenameKind }
+        static let specRenameKind = "podspecRename"
     }
     private let storage: URL
     private let afterMove: @Sendable () throws -> Void
@@ -91,12 +95,48 @@ public actor PodPathMoveTool {
         return approval
     }
 
+    /// Follow-up to a logical rename: CocoaPods resolves `:path` pods by `<name>.podspec`.
+    /// Requires the Podfile to already declare `pod '<new>', :path => '<localPath>'` exactly once and
+    /// `<localPath>/<old>.podspec` to already contain `s.name = '<new>'`; only the file name changes.
+    public func prepareSpecRename(root: URL, localPath: String, oldName: String, newName: String) async throws -> PodPathMoveApproval {
+        pending = nil
+        try Task.checkCancellation()
+        guard safe(localPath), podName(oldName), podName(newName), oldName.lowercased() != newName.lowercased() else { throw ChangeError.invalidJournal }
+        let root = root.standardizedFileURL
+        let rootIdentity = try identity(root)
+        guard !storage.path.hasPrefix(root.path + "/"), storage != root else { throw ChangeError.invalidJournal }
+        let directory = root.appendingPathComponent(localPath)
+        let directoryIdentity = try identity(directory)
+        let source = localPath + "/" + oldName + ".podspec", destination = localPath + "/" + newName + ".podspec"
+        try absent(root.appendingPathComponent(destination))
+        let spec = try read(root.appendingPathComponent(source))
+        guard let specText = String(data: spec, encoding: .utf8),
+              specText.components(separatedBy: "\n").filter({ $0.trimmingCharacters(in: .whitespaces) == "s.name = '\(newName)'" }).count == 1 else {
+            throw ChangeError.invalidJournal
+        }
+        let podfile = try read(root.appendingPathComponent("Podfile"))
+        guard let podfileText = String(data: podfile, encoding: .utf8),
+              podfileText.components(separatedBy: "\n").filter({ $0.trimmingCharacters(in: .whitespaces) == "pod '\(newName)', :path => '\(localPath)'" }).count == 1 else {
+            throw ChangeError.invalidJournal
+        }
+        var journal = Journal(id: UUID(), root: root, rootIdentity: rootIdentity, directoryIdentity: directoryIdentity,
+            source: source, destination: destination, tree: ["podspec": FileDigest.sha256(spec)], original: podfile, replacement: podfile)
+        journal.schemaVersion = 3
+        journal.kind = Journal.specRenameKind
+        let approval = PodPathMoveApproval(id: UUID(), root: root, source: source, destination: destination,
+            previews: [.init(relativePath: source, original: spec, replacement: spec)])
+        try verifySpec(journal, at: source)
+        pending = (approval, journal)
+        return approval
+    }
+
     public func discard(id: UUID) { if pending?.0.id == id { pending = nil } }
 
     public func confirm(id: UUID) async throws -> UUID {
         guard let (approval, journal) = pending, approval.id == id else { throw ChangeError.invalidJournal }
         pending = nil
         try Task.checkCancellation()
+        if journal.isSpecRename { return try confirmSpecRename(journal) }
         try verify(journal, at: journal.source)
         try absent(journal.root.appendingPathComponent(journal.destination))
         guard try read(journal.root.appendingPathComponent("Podfile")) == journal.original else { throw ChangeError.conflict("Podfile") }
@@ -113,6 +153,22 @@ public actor PodPathMoveTool {
 
     public func restore(transactionID: UUID) async throws {
         var journal = try load(transactionID)
+        if journal.isSpecRename {
+            // The Podfile is not part of this transaction; the logical rename restores separately.
+            if exists(journal.root.appendingPathComponent(journal.source)) {
+                try absent(journal.root.appendingPathComponent(journal.destination))
+                try verifySpec(journal, at: journal.source)
+            } else {
+                try verifySpec(journal, at: journal.destination)
+                try absent(journal.root.appendingPathComponent(journal.source))
+                try Task.checkCancellation()
+                try move(journal.root.appendingPathComponent(journal.destination), journal.root.appendingPathComponent(journal.source))
+                try verifySpec(journal, at: journal.source)
+            }
+            journal.restored = true
+            try save(journal)
+            return
+        }
         let podfile = journal.root.appendingPathComponent("Podfile")
         let current = try read(podfile)
         guard current == journal.original || current == journal.replacement else { throw ChangeError.conflict("Podfile") }
@@ -159,6 +215,40 @@ public actor PodPathMoveTool {
               try identity(root.standardizedFileURL) == journal.rootIdentity else { throw ChangeError.invalidJournal }
         return .init(id: journal.id, root: root.standardizedFileURL, source: journal.source,
                      destination: journal.destination, reviewID: UUID())
+    }
+
+    private func confirmSpecRename(_ journal: Journal) throws -> UUID {
+        try verifySpec(journal, at: journal.source)
+        try absent(journal.root.appendingPathComponent(journal.destination))
+        guard try read(journal.root.appendingPathComponent("Podfile")) == journal.original else { throw ChangeError.conflict("Podfile") }
+        try save(journal)
+        try verifySpec(journal, at: journal.source)
+        try move(journal.root.appendingPathComponent(journal.source), journal.root.appendingPathComponent(journal.destination))
+        try afterMove()
+        try verifySpec(journal, at: journal.destination)
+        return journal.id
+    }
+    /// Root and containing directory identities plus the exact spec bytes at `path`.
+    private func verifySpec(_ journal: Journal, at path: String) throws {
+        let directory = (journal.source as NSString).deletingLastPathComponent
+        let url = journal.root.appendingPathComponent(path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard try identity(journal.root) == journal.rootIdentity,
+              try identity(journal.root.appendingPathComponent(directory)) == journal.directoryIdentity,
+              attributes[.type] as? FileAttributeType == .typeRegular, (attributes[.referenceCount] as? NSNumber)?.intValue == 1,
+              ["podspec": FileDigest.sha256(try read(url))] == journal.tree else { throw ChangeError.conflict(path) }
+    }
+    private func podName(_ value: String) -> Bool {
+        value.utf8.count <= 100 && value.range(of: "^[A-Za-z][A-Za-z0-9_]*$", options: .regularExpression) != nil
+    }
+    private func validSpecRename(_ journal: Journal) -> Bool {
+        let directory = (journal.source as NSString).deletingLastPathComponent
+        let old = ((journal.source as NSString).lastPathComponent as NSString).deletingPathExtension
+        let new = ((journal.destination as NSString).lastPathComponent as NSString).deletingPathExtension
+        return journal.schemaVersion == 3 && safe(directory) && podName(old) && podName(new) && old.lowercased() != new.lowercased() &&
+            journal.source == directory + "/" + old + ".podspec" && journal.destination == directory + "/" + new + ".podspec" &&
+            journal.tree.count == 1 && journal.tree["podspec"] != nil && journal.original == journal.replacement &&
+            journal.sourceParentIdentity == nil && journal.destinationParentIdentity == nil
     }
 
     private func safe(_ value: String) -> Bool {
@@ -264,6 +354,11 @@ public actor PodPathMoveTool {
     private func load(_ id: UUID) throws -> Journal {
         _ = try identity(storage)
         let journal = try JSONDecoder().decode(Journal.self, from: readJournal(storage.appendingPathComponent(id.uuidString + ".json")))
+        if journal.kind != nil {
+            guard journal.isSpecRename, validSpecRename(journal), journal.id == id, journal.original.count <= 1_048_576,
+                  !storage.path.hasPrefix(journal.root.path + "/"), storage != journal.root else { throw ChangeError.invalidJournal }
+            return journal
+        }
         let nested = journal.source.contains("/") || journal.destination.contains("/")
         let parentsBound = journal.sourceParentIdentity != nil && journal.destinationParentIdentity != nil
         let parentsAbsent = journal.sourceParentIdentity == nil && journal.destinationParentIdentity == nil

@@ -142,4 +142,58 @@ import ConfutionCore
         await model.confirmMove(stale, acknowledgesRisk: true)
         #expect(model.moveApproval == nil)
     }
+
+    @Test func logicalRenameOffersReviewedPodspecFileRenameWithRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Kit"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try Data("pod 'Kit', :path => 'Kit'\n".utf8).write(to: root.appendingPathComponent("Podfile"))
+        try Data("Pod::Spec.new do |s|\n  s.name = 'Kit'\nend\n".utf8).write(to: root.appendingPathComponent("Kit/Kit.podspec"))
+        let model = PodRenamePanelModel(store: ChangeStore(storageDirectory: storage.appendingPathComponent("changes")), moveStorageDirectory: storage)
+        model.oldName = "Kit"
+        model.newName = "NewKit"
+        #expect(model.pendingSpecRename == nil)
+        await model.prepare(root: root)
+        await model.confirm(try #require(model.approval))
+        let pendingRename = try #require(model.pendingSpecRename)
+        #expect(pendingRename.localPath == "Kit")
+        // The approval sheet's onDismiss calls reset() after a successful apply; the follow-up must survive.
+        model.reset()
+        #expect(model.pendingSpecRename == pendingRename)
+        await model.prepareSpecRename(root: root)
+        let review = try #require(model.moveApproval)
+        #expect(review.destination == "Kit/NewKit.podspec")
+        await model.confirmMove(review, acknowledgesRisk: false)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Kit/Kit.podspec").path))
+        await model.confirmMove(review, acknowledgesRisk: true)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Kit/NewKit.podspec").path))
+        #expect(model.pendingSpecRename == nil)
+        let id = try #require(model.moveTransaction)
+        await model.refreshMoveRecovery()
+        #expect(model.moveRecoveryIDs == [id])
+        await model.reviewMoveRecovery(transactionID: id, root: root)
+        await model.confirmMoveRecovery(try #require(model.moveRecoveryApproval), acknowledgesRisk: true)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Kit/Kit.podspec").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Kit/NewKit.podspec").path))
+    }
+
+    @Test func editingNamesDropsPendingPodspecRenameOffer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: storage) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Kit"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try Data("pod 'Kit', :path => 'Kit'\n".utf8).write(to: root.appendingPathComponent("Podfile"))
+        try Data("Pod::Spec.new do |s|\n  s.name = 'Kit'\nend\n".utf8).write(to: root.appendingPathComponent("Kit/Kit.podspec"))
+        let model = PodRenamePanelModel(store: ChangeStore(storageDirectory: storage.appendingPathComponent("changes")), moveStorageDirectory: storage)
+        model.oldName = "Kit"
+        model.newName = "NewKit"
+        await model.prepare(root: root)
+        await model.confirm(try #require(model.approval))
+        #expect(model.pendingSpecRename != nil)
+        model.newName = "Other"
+        #expect(model.pendingSpecRename == nil)
+    }
 }
