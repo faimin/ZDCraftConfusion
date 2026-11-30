@@ -8,15 +8,15 @@ struct WeightedRoutingView: View {
     var body: some View {
         @Bindable var model = model
         DisclosureGroup("多服务权重分配（可选，须单独确认每个目标）") {
-            Text("0 表示不参与。按权重预先分配排序后的文件，每个文件仅一个目标；失败不转发。当前顺序执行，不支持多目标检查点。")
+            Text("0 表示不参与。按权重预先分配排序后的文件，每个文件仅一个目标；失败不转发。当前顺序执行；开启保存检查点时每个目标一个检查点，续作时填写全部 UUID 并勾选相同服务，剩余文件仍发往原目标。")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(model.providers) { provider in
                 Stepper("\(provider.name) · \(provider.modelID)：\(model.providerWeights[provider.id, default: 0])",
                     value: Binding(get: { model.providerWeights[provider.id, default: 0] },
                                    set: { model.providerWeights[provider.id] = $0 }), in: 0...100)
             }
-            Button("审阅各目标文件分配…") { Task { await model.prepareWeighted(snapshot) } }
-                .disabled(model.paths.isEmpty || model.saveCheckpoint || !model.resumeCheckpointText.isEmpty)
+            Button(model.resumeCheckpointText.isEmpty ? "审阅各目标文件分配…" : "审阅多目标检查点续作…") { Task { await model.prepareWeighted(snapshot) } }
+                .disabled(model.resumeCheckpointText.isEmpty && model.paths.isEmpty)
         }.disabled(model.busy || model.isApplying)
             .sheet(item: $model.weightedConsent, onDismiss: { model.discardWeighted() }) { approval in
                 WeightedRoutingConsentSheet(approval: approval, cancel: { model.discardWeighted() },
@@ -38,6 +38,11 @@ private struct WeightedRoutingConsentSheet: View {
             Text("以下目标将收到各自列出的完整文件，可能产生费用。不自动切换目标；每文件输入/输出 1 MiB，候选共 32 MiB。失败前的请求无法撤回。")
             ProtectionSummary(protection: approval.protection)
             ChunkingSummary(chunking: approval.chunking)
+            if !approval.checkpointIDs.isEmpty {
+                Text("续作 \(approval.checkpointIDs.count) 个目标检查点：已恢复候选 \(approval.restoredCandidates.count) 个，只发送下列剩余文件，每个文件仍发往原目标。").font(.caption)
+            } else if approval.saveCheckpoint {
+                Text("将为每个目标保存一个本机检查点（含生成的源码候选），发送前全部创建。").font(.caption)
+            }
             ScrollView {
                 ForEach(approval.assignments, id: \.provider.id) { assignment in
                     VStack(alignment: .leading, spacing: 4) {

@@ -10,6 +10,8 @@ public struct RefactorResult: Sendable {
     public let candidates: [RefactorCandidate]
     public let failures: [RefactorFailure]
     public var checkpointID: UUID? = nil
+    /// Weighted runs: one checkpoint per destination.
+    public var checkpointIDs: [UUID] = []
 }
 
 /// Caller must obtain explicit source-transmission consent before invoking.

@@ -7,7 +7,7 @@ import ConfutionCore
     var providerID: UUID?
     var providerWeights: [UUID: Int] = [:]
     var weightedConsent: WeightedSourceConsent?
-    private let weightedGate = WeightedRefactorConsentGate()
+    private let weightedGate: WeightedRefactorConsentGate
     var paths: Set<String> = []
     var consent: SourceTransmissionConsent?
     var localConsent: LocalSourceConsent?
@@ -93,6 +93,7 @@ import ConfutionCore
         self.sourceContextCheck = sourceContextCheck
         gate = RefactorConsentGate(checkpointStore: checkpointStore)
         localGate = LocalRefactorConsentGate(checkpointStore: checkpointStore)
+        weightedGate = WeightedRefactorConsentGate(checkpointStore: checkpointStore)
         self.prepareApproval = prepareApproval
         self.loadPreview = loadPreview
         self.changeStore = changeStore
@@ -262,18 +263,34 @@ import ConfutionCore
 
     func prepareWeighted(_ snapshot: ProjectSnapshot) async {
         guard !busy, !isApplying, !isValidatingSyntax, !useLocalModel, checkpointDeletion == nil else { return }
-        guard !saveCheckpoint, resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            status = "多服务分配暂不支持检查点；请关闭保存并清空恢复 UUID。"; return
-        }
         guard let protection = parsedProtection(), let chunking = parsedChunking() else { return }
+        let resumeText = resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = UUID()
         preparation = request
-        do {
-            let selected = providers.compactMap { provider -> WeightedProvider? in
-                guard let weight = providerWeights[provider.id], weight > 0 else { return nil }
-                return .init(provider: provider, weight: weight)
+        let selected = providers.compactMap { provider -> WeightedProvider? in
+            guard let weight = providerWeights[provider.id], weight > 0 else { return nil }
+            return .init(provider: provider, weight: weight)
+        }
+        if !resumeText.isEmpty {
+            // One checkpoint UUID per originally reviewed destination; weights are ignored on resume.
+            let parts = resumeText.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+            let ids = parts.compactMap(UUID.init(uuidString:))
+            do {
+                guard !ids.isEmpty, ids.count == parts.count else { throw ProviderError.invalidConfiguration }
+                let item = try await weightedGate.prepareResume(ids: ids, snapshot: snapshot, providers: selected.map(\.provider),
+                    protection: protection, chunking: chunking)
+                guard preparation == request else { await weightedGate.discard(id: item.id); return }
+                weightedConsent = item
+            } catch {
+                if preparation == request {
+                    status = "无法续作多服务检查点：每个原目标需对应一个检查点 UUID（逗号分隔），并勾选完全相同的服务；项目、受保护标识符与分块设置须一致。未发送源码。"
+                }
             }
-            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected, protection: protection, chunking: chunking)
+            return
+        }
+        do {
+            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected,
+                saveCheckpoint: saveCheckpoint, protection: protection, chunking: chunking)
             guard preparation == request else { await weightedGate.discard(id: item.id); return }
             weightedConsent = item
         } catch { if preparation == request { status = "请选择文件及有效的服务权重（1–100）；未发送源码。" } }
@@ -315,7 +332,12 @@ import ConfutionCore
                 try Task.checkCancellation()
                 guard token == current else { return }
                 candidates = result.candidates; failures = result.failures
-                status = "候选 \(candidates.count) 个，失败 \(failures.count) 个；未跨目标重试、未保存检查点、未写入项目。"
+                if result.checkpointIDs.isEmpty {
+                    status = "候选 \(candidates.count) 个，失败 \(failures.count) 个；未跨目标重试、未保存检查点、未写入项目。"
+                } else {
+                    status = "候选 \(candidates.count) 个，失败 \(failures.count) 个；未跨目标重试、未写入项目。每个目标一个检查点（续作时一并填写）：\(result.checkpointIDs.map(\.uuidString).joined(separator: ", "))"
+                    await refreshCheckpoints()
+                }
             } catch { if token == current { status = "多服务生成停止或失败；未写入项目。" } }
         }
     }
