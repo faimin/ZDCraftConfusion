@@ -4,6 +4,32 @@ import ConfutionCore
 @testable import ConfutionApp
 
 @MainActor struct WorkbenchHistoryModelTests {
+    @Test func recoveryRefreshDiscoversIndependentPodMoveJournals() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("project")
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Kit"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("PodMoves"), withIntermediateDirectories: true)
+        try Data("pod 'Kit', :path => 'Kit'\n".utf8).write(to: root.appendingPathComponent("Podfile"))
+        try Data("spec\n".utf8).write(to: root.appendingPathComponent("Kit/Kit.podspec"))
+        let tool = PodPathMoveTool(storageDirectory: base.appendingPathComponent("PodMoves"))
+        let approval = try await tool.prepare(root: root, source: "Kit", destination: "MovedKit")
+        let transaction = try await tool.confirm(id: approval.id)
+        let model = WorkbenchModel(storageDirectory: base, podMoveStorageDirectory: base.appendingPathComponent("PodMoves"))
+        await model.refreshRecovery()
+        let summary = try #require(model.podMoveRecoveries.first)
+        #expect(summary.id == transaction)
+        #expect(summary.root == root.standardizedFileURL)
+        #expect(summary.source == "Kit")
+        #expect(summary.destination == "MovedKit")
+        await model.reviewPodMove(summary)
+        let review = try #require(model.podMoveRecoveryApproval)
+        #expect(review.id == transaction)
+        await model.confirmPodMoveRecovery(review, acknowledgesRisk: true)
+        #expect(model.podMoveRecoveries.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Kit/Kit.podspec").path))
+    }
+
     @Test func recoveryRefreshReconcilesSelectionAndKeepsCorruptionWarning() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

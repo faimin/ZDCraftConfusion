@@ -29,6 +29,8 @@ import ConfutionCore
     var selectedHistoryJob: HistoryDetail?
     var historyError: String?
     var transactions: [UUID] = []
+    var podMoveRecoveries: [PodPathMoveTransactionSummary] = []
+    var podMoveRecoveryApproval: PodPathMoveRecovery?
     var errorMessage: String?
     var recoverySelection: TransactionSummary?
     var scanOptions = ScanOptions()
@@ -40,12 +42,14 @@ import ConfutionCore
     var loadingPreferences = false
     private let jobs: JobStore
     let changes: ChangeStore
+    private let podMoves: PodPathMoveTool
     var recoveryRevision = UUID()
     private var historyRequest = UUID()
 
-    init(storageDirectory base: URL = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative")) {
+    init(storageDirectory base: URL = URL.applicationSupportDirectory.appendingPathComponent("ConfutionNative"), podMoveStorageDirectory: URL? = nil) {
         jobs = JobStore(directory: base.appendingPathComponent("jobs"))
         changes = ChangeStore(storageDirectory: base.appendingPathComponent("transactions"))
+        podMoves = PodPathMoveTool(storageDirectory: podMoveStorageDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("Confution/PodMoves"))
         preferences = ProjectPreferencesStore(file: base.appendingPathComponent("project-preferences.json"))
         logs.append(.ready)
     }
@@ -73,10 +77,11 @@ import ConfutionCore
         defer { recoveryRevision = UUID() }
         do {
             transactions = try await changes.pendingTransactions()
+            podMoveRecoveries = try await podMoves.pendingTransactionSummaries()
             let diagnostics = await changes.recoveryDiagnostics
             if !diagnostics.isEmpty { logs.append(.recordsUnreadable); errorMessage = "部分事务记录无法读取。" }
         }
-        catch { transactions = []; errorMessage = "事务列表读取失败；未修改任何文件。" }
+        catch { transactions = []; podMoveRecoveries = []; errorMessage = "事务列表读取失败；未修改任何文件。" }
         await refreshHistory()
     }
 
@@ -126,6 +131,21 @@ import ConfutionCore
             logs.append(.restored)
             await refreshRecovery()
         } catch { logs.append(.restoreFailed); errorMessage = error.localizedDescription }
+    }
+
+    func reviewPodMove(_ summary: PodPathMoveTransactionSummary) async {
+        do {
+            podMoveRecoveryApproval = try await podMoves.recovery(transactionID: summary.id, root: summary.root)
+        } catch { errorMessage = "移动事务无法审阅：项目身份、日志或目录内容可能已变化。" }
+    }
+
+    func confirmPodMoveRecovery(_ review: PodPathMoveRecovery, acknowledgesRisk: Bool) async {
+        guard acknowledgesRisk, podMoveRecoveryApproval == review else { return }
+        podMoveRecoveryApproval = nil
+        do {
+            try await podMoves.restore(transactionID: review.id)
+            await refreshRecovery()
+        } catch { errorMessage = "移动恢复停止；外部修改或日志冲突未被覆盖。" }
     }
 
     func exportFilteredLogs() throws -> Data { try logs.export(level: logLevel, query: logQuery) }

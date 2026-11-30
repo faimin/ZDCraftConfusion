@@ -86,6 +86,11 @@ struct WorkbenchView: View {
                 }
             }.padding(24).frame(width: 620, height: 400)
         }
+        .sheet(item: $model.podMoveRecoveryApproval) { review in
+            PodMoveRecoverySheet(review: review) { acknowledged in
+                Task { await model.confirmPodMoveRecovery(review, acknowledgesRisk: acknowledged) }
+            }
+        }
     }
 
     private var header: some View {
@@ -233,11 +238,50 @@ struct WorkbenchView: View {
             Text("可恢复事务").font(.headline)
             VersionSwitchView(store: model.changes, refreshRevision: model.recoveryRevision,
                 didApply: { await model.refreshRecovery() })
-            List(model.transactions, id: \.self) { id in
-                Button(id.uuidString) { Task { await model.selectRecovery(id) } }
-                    .font(.system(.caption, design: .monospaced))
-            }.frame(height: 160)
-        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+             List(model.transactions, id: \.self) { id in
+                 Button(id.uuidString) { Task { await model.selectRecovery(id) } }
+                     .font(.system(.caption, design: .monospaced))
+             }.frame(height: 160)
+            if !model.podMoveRecoveries.isEmpty {
+                Text("可恢复 Pod 目录移动").font(.headline)
+                ForEach(model.podMoveRecoveries) { summary in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("\(summary.source) → \(summary.destination)")
+                            Text(summary.root.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        Spacer()
+                        Button("审阅恢复…") { Task { await model.reviewPodMove(summary) } }
+                    }
+                }
+            }
+         }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct PodMoveRecoverySheet: View {
+    let review: PodPathMoveRecovery
+    let confirm: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var acknowledged = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("审阅 Pod 目录恢复").font(.title2)
+            Text(review.root.path).textSelection(.enabled)
+            Text("恢复方向：\(review.destination) → \(review.source)")
+            Text("仅恢复该移动事务的目录位置与 Podfile :path。会重新验证完整目录清单、项目身份和日志；外部修改会阻断。不会运行 CocoaPods、Ruby 或构建。")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("已核对项目、事务和恢复方向，同意恢复。", isOn: $acknowledged)
+            HStack {
+                Button("取消", role: .cancel) { dismiss() }
+                Spacer()
+                Button("确认恢复", role: .destructive) {
+                    confirm(acknowledged)
+                    dismiss()
+                }.disabled(!acknowledged)
+            }
+        }.padding(24).frame(width: 640, height: 320)
     }
 }
