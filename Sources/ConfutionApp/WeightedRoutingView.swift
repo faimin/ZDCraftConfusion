@@ -36,6 +36,7 @@ private struct WeightedRoutingConsentSheet: View {
             Text("确认多目标源码传输").font(.title2)
             Text(approval.snapshot.root.path).textSelection(.enabled)
             Text("以下目标将收到各自列出的完整文件，可能产生费用。不自动切换目标；每文件输入/输出 1 MiB，候选共 32 MiB。失败前的请求无法撤回。")
+            ProtectionSummary(protection: approval.protection)
             ScrollView {
                 ForEach(approval.assignments, id: \.provider.id) { assignment in
                     VStack(alignment: .leading, spacing: 4) {

@@ -32,6 +32,10 @@ import ConfutionCore
     var busy = false
     var status = "选择扫描范围和服务商；确认前不会发送源码。"
     var saveCheckpoint = false
+    /// Comma/whitespace separated identifiers; editing revokes every pending source approval.
+    var protectedSymbolsText = "" {
+        didSet { if oldValue != protectedSymbolsText { invalidatePendingSourceApprovals() } }
+    }
     var resumeCheckpointText = ""
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
@@ -183,8 +187,26 @@ import ConfutionCore
         } catch { status = "未删除：记录已变化、损坏或不可访问；请重新检查详情。" }
     }
 
+    private func invalidatePendingSourceApprovals() {
+        preparation = UUID()
+        discardWeighted()
+        if let id = consent?.id { Task { await gate.discard(id: id) } }
+        if let id = localConsent?.id { Task { await localGate.discard(id: id) } }
+        consent = nil
+        localConsent = nil
+    }
+
+    private func parsedProtection() -> RefactorProtection? {
+        do { return try RefactorProtection.parse(protectedSymbolsText) }
+        catch {
+            status = "受保护标识符无效：最多 256 个，以逗号或空白分隔，每个为 1–128 字节 ASCII 标识符且不可重复；未发送源码。"
+            return nil
+        }
+    }
+
     func prepare(_ snapshot: ProjectSnapshot) async {
-        guard checkpointDeletion == nil, !isDeletingCheckpoint else { return }
+        guard checkpointDeletion == nil, !isDeletingCheckpoint, !busy, !isApplying else { return }
+        guard let protection = parsedProtection() else { return }
         if useLocalModel {
             guard !busy, !isApplying, let configuration = localModels.first(where: { $0.id == localModelID }) else { return }
             let request = UUID()
@@ -194,9 +216,10 @@ import ConfutionCore
                 let text = resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
                     guard let id = UUID(uuidString: text) else { throw ProviderError.invalidConfiguration }
-                    approval = try await localGate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), configuration: configuration)
+                    approval = try await localGate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), configuration: configuration, protection: protection)
                 } else {
-                    approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration, saveCheckpoint: saveCheckpoint)
+                    approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration,
+                        saveCheckpoint: saveCheckpoint, protection: protection)
                 }
                 guard preparation == request else { await localGate.discard(id: approval.id); return }
                 localConsent = approval
@@ -211,8 +234,11 @@ import ConfutionCore
             if let prepareApproval { approval = try await prepareApproval(snapshot, Array(paths), provider) }
             else if !resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard let id = UUID(uuidString: resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw ProviderError.invalidConfiguration }
-                approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), provider: provider)
-            } else { approval = try await gate.prepare(snapshot: snapshot, paths: Array(paths), provider: provider, saveCheckpoint: saveCheckpoint) }
+                approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), provider: provider, protection: protection)
+            } else {
+                approval = try await gate.prepare(snapshot: snapshot, paths: Array(paths), provider: provider,
+                    saveCheckpoint: saveCheckpoint, protection: protection)
+            }
             guard preparation == request else { await gate.discard(id: approval.id); return }
             consent = approval
         } catch { if preparation == request { status = "请选择有效文件范围和服务配置。" } }
@@ -223,6 +249,7 @@ import ConfutionCore
         guard !saveCheckpoint, resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             status = "多服务分配暂不支持检查点；请关闭保存并清空恢复 UUID。"; return
         }
+        guard let protection = parsedProtection() else { return }
         let request = UUID()
         preparation = request
         do {
@@ -230,7 +257,7 @@ import ConfutionCore
                 guard let weight = providerWeights[provider.id], weight > 0 else { return nil }
                 return .init(provider: provider, weight: weight)
             }
-            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected)
+            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected, protection: protection)
             guard preparation == request else { await weightedGate.discard(id: item.id); return }
             weightedConsent = item
         } catch { if preparation == request { status = "请选择文件及有效的服务权重（1–100）；未发送源码。" } }

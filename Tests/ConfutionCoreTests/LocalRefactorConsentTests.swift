@@ -47,6 +47,31 @@ struct LocalRefactorConsentTests {
             _ = try await gate.prepareResume(id: id, snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config)
         }
     }
+    @Test func localGateForwardsProtectionAndBindsItToProvenance() async throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        try directory.write("project/A.swift", "struct A {}")
+        try directory.write("project/B.swift", "struct B {}")
+        let snapshot = try await ProjectScanner().scan(root: directory.url.appendingPathComponent("project"), options: .init())
+        let model = directory.url.appendingPathComponent("model.gguf")
+        try Data([71, 71, 85, 70, 3, 0, 0, 0] + [UInt8](repeating: 0, count: 16)).write(to: model)
+        let runtime = try directory.write("runtime", """
+        #!/bin/sh
+        if [ "$1" = '--help' ]; then echo '--offline --single-turn --no-display-prompt --no-conversation --simple-io --color --model --file --n-predict --ctx-size'; exit 0; fi
+        echo 'struct Candidate {}'
+        """)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime.path)
+        let config = try LocalModelConfiguration(name: "fixture", model: model, executable: runtime)
+        let protection = try RefactorProtection(symbols: ["A"])
+        let gate = LocalRefactorConsentGate()
+        let approval = try await gate.prepare(snapshot: snapshot, paths: ["A.swift", "B.swift"], configuration: config, protection: protection)
+        #expect(approval.protection == protection)
+        let result = try await gate.confirm(id: approval.id)
+        #expect(result.failures.map(\.relativePath) == ["A.swift"])
+        #expect(result.failures.map(\.kind) == [.protectedSymbolChanged])
+        #expect(result.candidates.map(\.replacement.relativePath) == ["B.swift"])
+        #expect(result.candidates.allSatisfy { $0.provenance.templateVersion.hasPrefix("refactor-v1-local-") && $0.provenance.templateVersion.contains("+protect-") })
+    }
     @Test func immutableLocalApprovalBindsFilesAndRejectsReplacedExecutable() async throws {
         let directory = try TestDirectory()
         defer { directory.remove() }

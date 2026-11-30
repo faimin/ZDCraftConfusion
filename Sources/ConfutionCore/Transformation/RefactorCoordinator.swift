@@ -15,11 +15,13 @@ public struct RefactorResult: Sendable {
 /// Caller must obtain explicit source-transmission consent before invoking.
 /// Generates candidates only; never applies them or switches providers.
 public actor RefactorCoordinator {
+    static let systemPrompt = "Refactor the supplied source without changing behavior. Return only the complete replacement source. Preserve externally visible and dynamic interfaces. Do not include explanations."
     public init() {}
 
     public func generate(snapshot: ProjectSnapshot, paths: [String], backend: any ModelBackend,
                          provenance: CandidateProvenance, maxFileBytes: Int = 1_048_576,
                           maxOutputBytes: Int = 1_048_576, maxTotalCandidateBytes: Int = 33_554_432,
+                           protection: RefactorProtection = .none,
                            beforeRequest: (@Sendable () throws -> Void)? = nil,
                            onCandidate: (@Sendable (RefactorCandidate) async throws -> Void)? = nil) async throws -> RefactorResult {
         guard paths.count <= 20_000, Set(paths).count == paths.count,
@@ -60,8 +62,9 @@ public actor RefactorCoordinator {
                 }
                 var output = ""
                 var completed = false
+                // Only names already present in this file are named; no cross-file disclosure.
                 let request = GenerationRequest(modelID: provenance.modelID,
-                    systemPrompt: "Refactor the supplied source without changing behavior. Return only the complete replacement source. Preserve externally visible and dynamic interfaces. Do not include explanations.", input: input)
+                    systemPrompt: Self.systemPrompt + (protection.promptSuffix(for: input) ?? ""), input: input)
                 for try await event in backend.generate(request) {
                     try Task.checkCancellation()
                     switch event {
@@ -75,6 +78,10 @@ public actor RefactorCoordinator {
                 guard completed else { throw ModelTransportError.truncatedStream }
                 candidate = try RefactorCandidate.extract(output: output, relativePath: path,
                     originalSHA256: file.sha256, provenance: provenance, maxOutputBytes: maxOutputBytes)
+                if !protection.isEmpty {
+                    guard let text = String(data: candidate.replacement.replacement, encoding: .utf8),
+                          protection.lost(original: input, candidate: text).isEmpty else { throw RefactorFailureKind.protectedSymbolChanged }
+                }
                 guard candidate.replacement.replacement.count <= maxTotalCandidateBytes - retainedBytes else {
                     budgetExhausted = true
                     throw RefactorFailureKind.aggregateLimit

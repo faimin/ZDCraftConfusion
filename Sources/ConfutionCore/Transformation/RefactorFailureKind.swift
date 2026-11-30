@@ -4,6 +4,7 @@ public enum RefactorFailureKind: String, Sendable, Codable {
     case sourceChanged, sourceUnreadable, invalidSource, inputLimit
     case authentication, configuration, rateLimited, server, transport, timedOut
     case truncatedOutput, invalidOutput, outputLimit, aggregateLimit, runtime, unknown, notAttempted
+    case protectedSymbolChanged
 
     public var message: String {
         switch self {
@@ -24,6 +25,7 @@ public enum RefactorFailureKind: String, Sendable, Codable {
         case .runtime: "本机运行时或模型不可用；未切换云端。"
         case .unknown: "请求或输出处理失败；未修改文件。"
         case .notAttempted: "队列因前序全局错误停止；未发送此文件。"
+        case .protectedSymbolChanged: "候选删除或改名了受保护标识符；未保留候选。"
         }
     }
 

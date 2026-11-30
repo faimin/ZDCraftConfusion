@@ -35,6 +35,10 @@ struct RefactorPanelView: View {
              WeightedRoutingView(model: model, snapshot: snapshot)
              }
             Toggle("保存逐文件检查点（生成代码以本地明文保存）", isOn: $model.saveCheckpoint).disabled(model.busy)
+            TextField("受保护标识符（可选，逗号或空白分隔，如 delegateDidFinish, MyPublicType）", text: $model.protectedSymbolsText)
+                .disabled(model.busy)
+            Text("仅向每个文件的提示词附加该文件中实际出现的名称；候选若减少任一名称的出现次数即拒绝。这是词法检查，不是语义证明；修改后需重新审阅发送范围。")
+                .font(.caption).foregroundStyle(.secondary)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
                 Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy || model.loadingCheckpoints)
@@ -199,6 +203,7 @@ struct RefactorPanelView: View {
                     Text("同意将生成代码作为本地明文检查点保存。已恢复候选 \(approval.restoredCandidates.count) 个，本次只处理下列 \(approval.paths.count) 个剩余文件；恢复不继承验证或写入授权。")
                         .font(.caption)
                 }
+                ProtectionSummary(protection: approval.protection)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
@@ -231,6 +236,7 @@ struct RefactorPanelView: View {
                 }
                 Text("限流、服务暂不可用或连接建立失败且尚无事件时，同一文件最多尝试 3 次。基础等待 1 秒、2 秒，分别增加 0–0.5 秒、0–1 秒随机抖动；有效 Retry-After 为最低等待要求，总等待最多 60 秒，服务要求超过 60 秒则停止。可能重复传输并产生费用。不切换端点或模型，收到任何事件后不自动重试。")
                     .font(.caption).foregroundStyle(.secondary)
+                ProtectionSummary(protection: approval.protection)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
@@ -259,6 +265,19 @@ struct RefactorPanelView: View {
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ProtectionSummary: View {
+    let protection: RefactorProtection
+
+    var body: some View {
+        if protection.isEmpty {
+            Text("未设置受保护标识符。").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("受保护标识符 \(protection.symbols.count) 个：\(protection.symbols.joined(separator: ", "))。仅附加到包含它们的文件；减少出现次数的候选会被拒绝，不代表语义保留。")
+                .font(.caption).textSelection(.enabled)
+        }
     }
 }
 
