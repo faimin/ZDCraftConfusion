@@ -9,6 +9,8 @@ public struct StagedSourceConsent: Sendable, Identifiable {
     public let original: Data
     public let provider: ProviderConfiguration
     public let attributes: GitIndexAttributes
+    public let protection: RefactorProtection
+    public let chunking: RefactorChunking
 }
 
 /// Intentionally not FileReplacement/RefactorCandidate: it must not enter the
@@ -48,7 +50,8 @@ public actor StagedCandidateGate {
         readAttributes = { _, _ in .init(filter: "unspecified", workingTreeEncoding: "unspecified", endOfLine: "unspecified") }
     }
 
-    public func prepare(root: URL, relativePath: String, provider: ProviderConfiguration) async throws -> StagedSourceConsent {
+    public func prepare(root: URL, relativePath: String, provider: ProviderConfiguration,
+                        protection: RefactorProtection = .none, chunking: RefactorChunking = .none) async throws -> StagedSourceConsent {
         pending = nil
         active = nil
         let request = UUID()
@@ -61,7 +64,7 @@ public actor StagedCandidateGate {
               GitLFSPointer.inspect(blob.data) == .notPointer else {
             throw ProviderError.invalidConfiguration
         }
-        let approval = StagedSourceConsent(commitID: commitID, id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider, attributes: attributes)
+        let approval = StagedSourceConsent(commitID: commitID, id: UUID(), root: root, relativePath: relativePath, objectID: blob.objectID, original: blob.data, provider: provider, attributes: attributes, protection: protection, chunking: chunking)
         pending = approval
         return approval
     }
@@ -84,21 +87,16 @@ public actor StagedCandidateGate {
         guard active == id else { throw ProviderError.invalidConfiguration }
         guard attributes == approval.attributes, current.objectID == approval.objectID, current.data == approval.original,
               let input = String(data: approval.original, encoding: .utf8) else { throw ProviderError.invalidConfiguration }
-        var output = ""
-        var finished = false
-        for try await event in backend.generate(.init(modelID: approval.provider.modelID,
-            systemPrompt: "Refactor the supplied source without changing behavior. Return only the complete replacement source. Preserve externally visible and dynamic interfaces. Do not include explanations.", input: input)) {
-            try Task.checkCancellation()
-            if case .text(let text) = event {
-                guard text.utf8.count <= 1_048_576, output.utf8.count <= 1_048_576 - text.utf8.count else { throw CandidateError.outputLimit }
-                output += text
-            }
-            if event == .finished { finished = true; break }
-        }
-        guard finished else { throw ModelTransportError.truncatedStream }
-        let provenance = CandidateProvenance(providerID: approval.provider.id, modelID: approval.provider.modelID, templateVersion: commitID == nil ? "refactor-v1-index" : "refactor-v1-commit")
-        let extracted = try RefactorCandidate.extract(output: output, relativePath: approval.relativePath,
-            originalSHA256: FileDigest.sha256(approval.original), provenance: provenance)
+        // Same per-object rule as worktree refactoring: only names present in this blob are disclosed.
+        let protectedNames = approval.protection.isEmpty ? [] : approval.protection.protectedNames(in: input, relativePath: approval.relativePath)
+        let provenance = CandidateProvenance(providerID: approval.provider.id, modelID: approval.provider.modelID,
+            templateVersion: approval.chunking.templateVersion(base: approval.protection.templateVersion(base: commitID == nil ? "refactor-v1-index" : "refactor-v1-commit")))
+        let extracted: RefactorCandidate
+        do {
+            extracted = try await RefactorCoordinator.candidate(for: input, relativePath: approval.relativePath,
+                originalSHA256: FileDigest.sha256(approval.original), backend: backend, provenance: provenance,
+                protectedNames: protectedNames, chunking: approval.chunking, maxOutputBytes: 1_048_576, beforeLaterRequest: nil)
+        } catch let failure as RefactorCoordinator.ChunkContextFailure { throw failure.underlying }
         return StagedCandidate(commitID: commitID, relativePath: approval.relativePath, objectID: approval.objectID, original: approval.original,
             replacement: extracted.replacement.replacement, provenance: provenance)
     }

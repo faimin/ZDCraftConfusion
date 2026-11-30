@@ -12,6 +12,7 @@ public struct LocalSourceConsent: Identifiable, Sendable {
     public var checkpointID: UUID? = nil
     public var restoredCandidates: [RefactorCandidate] = []
     public var protection: RefactorProtection = .none
+    public var chunking: RefactorChunking = .none
 }
 
 /// Separate local execution consent: never masquerades as a remote endpoint.
@@ -29,7 +30,7 @@ public actor LocalRefactorConsentGate {
     public init(checkpointStore: RefactorCheckpointStore? = nil) { self.checkpointStore = checkpointStore }
 
     public func prepare(snapshot: ProjectSnapshot, paths: [String], configuration: LocalModelConfiguration, saveCheckpoint: Bool = false,
-                        protection: RefactorProtection = .none) throws -> LocalSourceConsent {
+                        protection: RefactorProtection = .none, chunking: RefactorChunking = .none) throws -> LocalSourceConsent {
         pending = nil
         preparation = UUID()
         guard !saveCheckpoint || checkpointStore != nil else { throw ProviderError.invalidConfiguration }
@@ -39,14 +40,14 @@ public actor LocalRefactorConsentGate {
               paths.allSatisfy({ known.contains($0) }) else { throw ProviderError.invalidConfiguration }
         let resolved = try configuration.resolve()
         let approval = LocalSourceConsent(id: UUID(), snapshot: snapshot, paths: paths.sorted(), configurationID: configuration.id, configuration: configuration,
-            model: resolved.model, executable: resolved.executable, saveCheckpoint: saveCheckpoint, protection: protection)
+            model: resolved.model, executable: resolved.executable, saveCheckpoint: saveCheckpoint, protection: protection, chunking: chunking)
         pending = (approval, try identity(resolved.model), try identity(resolved.executable))
         return approval
     }
 
     public func prepareResume(id: UUID, snapshot: ProjectSnapshot, paths: [String], configuration: LocalModelConfiguration,
-                              protection: RefactorProtection = .none) async throws -> LocalSourceConsent {
-        let base = try prepare(snapshot: snapshot, paths: paths, configuration: configuration, saveCheckpoint: true, protection: protection)
+                              protection: RefactorProtection = .none, chunking: RefactorChunking = .none) async throws -> LocalSourceConsent {
+        let base = try prepare(snapshot: snapshot, paths: paths, configuration: configuration, saveCheckpoint: true, protection: protection, chunking: chunking)
         guard let (_, model, runtime) = pending, let checkpointStore else { throw ProviderError.invalidConfiguration }
         pending = nil
         let request = preparation
@@ -56,7 +57,7 @@ public actor LocalRefactorConsentGate {
         guard preparation == request else { throw CancellationError() }
         let approval = LocalSourceConsent(id: base.id, snapshot: snapshot, paths: state.remainingPaths, configurationID: configuration.id,
             configuration: configuration, model: base.model, executable: base.executable,
-            saveCheckpoint: true, checkpointID: id, restoredCandidates: state.candidates, protection: protection)
+            saveCheckpoint: true, checkpointID: id, restoredCandidates: state.candidates, protection: protection, chunking: chunking)
         pending = (approval, model, runtime)
         return approval
     }
@@ -91,7 +92,7 @@ public actor LocalRefactorConsentGate {
         let store = checkpointStore
         let id = checkpointID
         let result = try await RefactorCoordinator().generate(snapshot: approval.snapshot, paths: approval.paths, backend: backend,
-            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), protection: approval.protection, beforeRequest: beforeRequest, onCandidate: { candidate in
+            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), protection: approval.protection, chunking: approval.chunking, beforeRequest: beforeRequest, onCandidate: { candidate in
                 if let id, let store { try await store.record(candidate, id: id) }
             })
         return RefactorResult(candidates: approval.restoredCandidates + result.candidates, failures: result.failures, checkpointID: checkpointID)
@@ -102,7 +103,7 @@ public actor LocalRefactorConsentGate {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let digest = FileDigest.sha256(try encoder.encode(Binding(configuration: approval.configuration, model: model, runtime: runtime)))
-        return .init(providerID: approval.configurationID, modelID: approval.model.path, templateVersion: approval.protection.templateVersion(base: "refactor-v1-local-" + digest))
+        return .init(providerID: approval.configurationID, modelID: approval.model.path, templateVersion: approval.chunking.templateVersion(base: approval.protection.templateVersion(base: "refactor-v1-local-" + digest)))
     }
 
     private func identity(_ url: URL) throws -> Identity {

@@ -5,6 +5,7 @@ public struct WeightedSourceConsent: Identifiable, Sendable {
     public let snapshot: ProjectSnapshot
     public let assignments: [ProviderPathAssignment]
     public var protection: RefactorProtection = .none
+    public var chunking: RefactorChunking = .none
 }
 
 /// Consumes exactly the internally retained per-destination scope once.
@@ -14,13 +15,13 @@ public actor WeightedRefactorConsentGate {
     public init() {}
 
     public func prepare(snapshot: ProjectSnapshot, paths: [String], providers: [WeightedProvider],
-                        protection: RefactorProtection = .none) throws -> WeightedSourceConsent {
+                        protection: RefactorProtection = .none, chunking: RefactorChunking = .none) throws -> WeightedSourceConsent {
         pending = nil
         try Task.checkCancellation()
         let known = Set(snapshot.files.map(\.relativePath))
         guard paths.allSatisfy({ known.contains($0) }) else { throw ProviderError.invalidConfiguration }
         let assignments = try WeightedProviderPlan.assign(paths: paths, providers: providers)
-        let consent = WeightedSourceConsent(id: UUID(), snapshot: snapshot, assignments: assignments, protection: protection)
+        let consent = WeightedSourceConsent(id: UUID(), snapshot: snapshot, assignments: assignments, protection: protection, chunking: chunking)
         pending = consent
         return consent
     }
@@ -56,8 +57,8 @@ public actor WeightedRefactorConsentGate {
             }
             guard let backend = backends[assignment.provider.id] else { throw ProviderError.invalidConfiguration }
             let result = try await RefactorCoordinator().generate(snapshot: consent.snapshot, paths: assignment.paths,
-                backend: backend, provenance: .init(providerID: assignment.provider.id, modelID: assignment.provider.modelID, templateVersion: consent.protection.templateVersion(base: "refactor-v1")),
-                maxTotalCandidateBytes: 33_554_432 - retained, protection: consent.protection, beforeRequest: beforeRequest)
+                backend: backend, provenance: .init(providerID: assignment.provider.id, modelID: assignment.provider.modelID, templateVersion: consent.chunking.templateVersion(base: consent.protection.templateVersion(base: "refactor-v1"))),
+                maxTotalCandidateBytes: 33_554_432 - retained, protection: consent.protection, chunking: consent.chunking, beforeRequest: beforeRequest)
             retained += result.candidates.reduce(0) { $0 + $1.replacement.replacement.count }
             candidates += result.candidates
             failures += result.failures

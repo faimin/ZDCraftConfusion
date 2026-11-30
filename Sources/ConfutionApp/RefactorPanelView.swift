@@ -43,6 +43,9 @@ struct RefactorPanelView: View {
                 .disabled(model.busy)
             Text("从每个文件自身识别 @objc/IB/dynamic/public/open/override 声明、#selector、Objective-C 方法与属性等名称，只附加到该文件。不覆盖 Dart、KVC 字符串键、无标记的可选协议方法、Storyboard 引用及运行时拼接名称。")
                 .font(.caption).foregroundStyle(.secondary)
+            TextField("分块上限（可选，字节；\(RefactorChunking.minimumBytes)–\(RefactorChunking.maximumBytes)）", text: $model.chunkBudgetText)
+                .disabled(model.busy)
+            Text(ChunkingSummary.help).font(.caption).foregroundStyle(.secondary)
             TextField("恢复检查点 UUID（留空则新建；需选择原范围与原服务）", text: $model.resumeCheckpointText).disabled(model.busy)
             HStack {
                 Button("刷新检查点") { Task { await model.refreshCheckpoints() } }.disabled(model.busy || model.loadingCheckpoints)
@@ -208,6 +211,7 @@ struct RefactorPanelView: View {
                         .font(.caption)
                 }
                 ProtectionSummary(protection: approval.protection)
+                ChunkingSummary(chunking: approval.chunking)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
@@ -241,6 +245,7 @@ struct RefactorPanelView: View {
                 Text("限流、服务暂不可用或连接建立失败且尚无事件时，同一文件最多尝试 3 次。基础等待 1 秒、2 秒，分别增加 0–0.5 秒、0–1 秒随机抖动；有效 Retry-After 为最低等待要求，总等待最多 60 秒，服务要求超过 60 秒则停止。可能重复传输并产生费用。不切换端点或模型，收到任何事件后不自动重试。")
                     .font(.caption).foregroundStyle(.secondary)
                 ProtectionSummary(protection: approval.protection)
+                ChunkingSummary(chunking: approval.chunking)
                 List(approval.paths, id: \.self) { Text($0) }
                 HStack {
                     Button("取消", role: .cancel) { model.reset() }
@@ -269,6 +274,20 @@ struct RefactorPanelView: View {
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ChunkingSummary: View {
+    let chunking: RefactorChunking
+    static let help = "超过上限的 Swift/Objective-C/Dart 文件仅在词法顶层边界（空行、闭合的大括号块、分号或最外层 #if 结束处）切分并依次发送；每段只看到本段内容，跨段一致性不保证。单个顶层结构超限或其他文件类型则不发送该文件。按 UTF-8 字节计，不是模型 token。"
+
+    var body: some View {
+        if let bytes = chunking.maxChunkBytes {
+            Text("分块上限 \(bytes) 字节：超限文件按顶层边界分段发送，整段结果拼接为一个候选；任一段失败则整个文件不保留候选。")
+                .font(.caption)
+        } else {
+            Text("不分块：每个文件整体发送一次。").font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

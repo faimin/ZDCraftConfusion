@@ -85,7 +85,7 @@ public struct RefactorProtection: Sendable, Equatable {
 
     private func occurrences(in text: String) -> [String: Int] { Self.occurrences(of: symbols, in: text) }
 
-    private static func occurrences(of names: [String], in text: String) -> [String: Int] {
+    static func occurrences(of names: [String], in text: String) -> [String: Int] {
         guard !names.isEmpty else { return [:] }
         let wanted = Set(names)
         var counts: [String: Int] = [:]

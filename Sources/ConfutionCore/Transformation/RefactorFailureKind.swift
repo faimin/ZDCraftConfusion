@@ -4,7 +4,7 @@ public enum RefactorFailureKind: String, Sendable, Codable {
     case sourceChanged, sourceUnreadable, invalidSource, inputLimit
     case authentication, configuration, rateLimited, server, transport, timedOut
     case truncatedOutput, invalidOutput, outputLimit, aggregateLimit, runtime, unknown, notAttempted
-    case protectedSymbolChanged
+    case protectedSymbolChanged, chunkLimit
 
     public var message: String {
         switch self {
@@ -26,6 +26,7 @@ public enum RefactorFailureKind: String, Sendable, Codable {
         case .unknown: "请求或输出处理失败；未修改文件。"
         case .notAttempted: "队列因前序全局错误停止；未发送此文件。"
         case .protectedSymbolChanged: "候选删除或改名了受保护标识符；未保留候选。"
+        case .chunkLimit: "超过分块上限的单个顶层结构或不支持分块的文件类型；此文件未发送。"
         }
     }
 

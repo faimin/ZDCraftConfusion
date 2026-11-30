@@ -15,6 +15,9 @@ struct StagedRefactorView: View {
     @State private var operation: Task<Void, Never>?
     @State private var requestID = UUID()
     @State private var gate = StagedCandidateGate()
+    @State private var protectedSymbolsText = ""
+    @State private var detectsDynamicSurfaces = false
+    @State private var chunkBudgetText = ""
 
     init(root: URL, path: String, commitID: String? = nil) {
         self.root = root
@@ -31,6 +34,12 @@ struct StagedRefactorView: View {
                 Text("选择已保存服务").tag(Optional<UUID>.none)
                 ForEach(providers) { Text($0.name).tag(Optional($0.id)) }
             }.disabled(busy)
+            TextField("受保护标识符（可选，逗号或空白分隔）", text: $protectedSymbolsText).disabled(busy)
+            Toggle("自动保护动态/公开接口（Swift、Objective-C 词法启发式）", isOn: $detectsDynamicSurfaces).disabled(busy)
+            Text("仅附加此对象中实际出现的名称；候选减少任一名称的出现次数即拒绝。词法检查，不是语义证明。")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("分块上限（可选，字节）", text: $chunkBudgetText).disabled(busy)
+            Text(ChunkingSummary.help).font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("审阅\(sourceLabel)源码发送…") { prepare() }.disabled(busy || providerID == nil)
                 if busy { ProgressView().controlSize(.small); Button("取消") { cancel() } }
@@ -58,6 +67,8 @@ struct StagedRefactorView: View {
                 Text("Blob 对象：\(consent.objectID)").textSelection(.enabled)
                 Text("端点：\(consent.provider.baseURL.absoluteString)").textSelection(.enabled)
                 Text("模型：\(consent.provider.modelID)")
+                ProtectionSummary(protection: consent.protection)
+                ChunkingSummary(chunking: consent.chunking)
                 Text("原始 Git blob；filter：\(consent.attributes.filter) · encoding：\(consent.attributes.workingTreeEncoding) · eol：\(consent.attributes.endOfLine)")
                     .font(.caption).textSelection(.enabled)
                 Text("不会执行 clean/smudge/textconv 或解析、下载 LFS 内容；原始 blob 不等于工作树转换后的文本。确认前会复核上述属性，变化则阻断发送。")
@@ -86,6 +97,18 @@ struct StagedRefactorView: View {
 
     private func prepare() {
         guard !busy, let provider = providers.first(where: { $0.id == providerID }) else { return }
+        let protection: RefactorProtection
+        do { protection = try RefactorProtection.parse(protectedSymbolsText, detectsDynamicSurfaces: detectsDynamicSurfaces) }
+        catch {
+            status = "受保护标识符无效：最多 256 个，以逗号或空白分隔，每个为 1–128 字节 ASCII 标识符且不可重复；未发送源码。"
+            return
+        }
+        let chunking: RefactorChunking
+        do { chunking = try RefactorChunking.parse(chunkBudgetText) }
+        catch {
+            status = "分块上限无效：留空表示不分块，或填写 \(RefactorChunking.minimumBytes)–\(RefactorChunking.maximumBytes) 字节；未发送源码。"
+            return
+        }
         busy = true
         candidate = nil
         let request = UUID()
@@ -97,7 +120,7 @@ struct StagedRefactorView: View {
                 if requestID == request { busy = false; operation = nil }
             }
             do {
-                let value = try await gate.prepare(root: root, relativePath: path, provider: provider)
+                let value = try await gate.prepare(root: root, relativePath: path, provider: provider, protection: protection, chunking: chunking)
                 guard requestID == request, !Task.isCancelled else { await gate.discard(id: value.id); return }
                 approval = value
             } catch { if requestID == request { status = "索引内容不可读、非文本或已变化；未发送。" } }
@@ -130,7 +153,13 @@ struct StagedRefactorView: View {
                 status = "\(sourceLabel)候选已生成。语法/类型/构建/行为未验证；没有应用入口，不修改未暂存内容。"
             } catch {
                 await gate.discard(id: consent.id)
-                if requestID == request { status = "暂存生成停止或失败；未修改索引或工作树。" }
+                if requestID == request {
+                    if let kind = error as? RefactorFailureKind, kind == .protectedSymbolChanged || kind == .chunkLimit {
+                        status = kind.message + "未修改索引或工作树。"
+                    } else {
+                        status = "暂存生成停止或失败；未修改索引或工作树。"
+                    }
+                }
             }
         }
     }

@@ -40,6 +40,10 @@ import ConfutionCore
     var detectsDynamicSurfaces = false {
         didSet { if oldValue != detectsDynamicSurfaces { invalidatePendingSourceApprovals() } }
     }
+    /// Optional UTF-8 byte budget for structure-bounded chunking; editing revokes pending approvals.
+    var chunkBudgetText = "" {
+        didSet { if oldValue != chunkBudgetText { invalidatePendingSourceApprovals() } }
+    }
     var resumeCheckpointText = ""
     var lastCheckpointID: UUID?
     var checkpointIDs: [UUID] = []
@@ -208,9 +212,17 @@ import ConfutionCore
         }
     }
 
+    private func parsedChunking() -> RefactorChunking? {
+        do { return try RefactorChunking.parse(chunkBudgetText) }
+        catch {
+            status = "分块上限无效：留空表示不分块，或填写 \(RefactorChunking.minimumBytes)–\(RefactorChunking.maximumBytes) 字节；未发送源码。"
+            return nil
+        }
+    }
+
     func prepare(_ snapshot: ProjectSnapshot) async {
         guard checkpointDeletion == nil, !isDeletingCheckpoint, !busy, !isApplying else { return }
-        guard let protection = parsedProtection() else { return }
+        guard let protection = parsedProtection(), let chunking = parsedChunking() else { return }
         if useLocalModel {
             guard !busy, !isApplying, let configuration = localModels.first(where: { $0.id == localModelID }) else { return }
             let request = UUID()
@@ -220,10 +232,10 @@ import ConfutionCore
                 let text = resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty {
                     guard let id = UUID(uuidString: text) else { throw ProviderError.invalidConfiguration }
-                    approval = try await localGate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), configuration: configuration, protection: protection)
+                    approval = try await localGate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), configuration: configuration, protection: protection, chunking: chunking)
                 } else {
                     approval = try await localGate.prepare(snapshot: snapshot, paths: Array(paths), configuration: configuration,
-                        saveCheckpoint: saveCheckpoint, protection: protection)
+                        saveCheckpoint: saveCheckpoint, protection: protection, chunking: chunking)
                 }
                 guard preparation == request else { await localGate.discard(id: approval.id); return }
                 localConsent = approval
@@ -238,10 +250,10 @@ import ConfutionCore
             if let prepareApproval { approval = try await prepareApproval(snapshot, Array(paths), provider) }
             else if !resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard let id = UUID(uuidString: resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw ProviderError.invalidConfiguration }
-                approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), provider: provider, protection: protection)
+                approval = try await gate.prepareResume(id: id, snapshot: snapshot, paths: Array(paths), provider: provider, protection: protection, chunking: chunking)
             } else {
                 approval = try await gate.prepare(snapshot: snapshot, paths: Array(paths), provider: provider,
-                    saveCheckpoint: saveCheckpoint, protection: protection)
+                    saveCheckpoint: saveCheckpoint, protection: protection, chunking: chunking)
             }
             guard preparation == request else { await gate.discard(id: approval.id); return }
             consent = approval
@@ -253,7 +265,7 @@ import ConfutionCore
         guard !saveCheckpoint, resumeCheckpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             status = "多服务分配暂不支持检查点；请关闭保存并清空恢复 UUID。"; return
         }
-        guard let protection = parsedProtection() else { return }
+        guard let protection = parsedProtection(), let chunking = parsedChunking() else { return }
         let request = UUID()
         preparation = request
         do {
@@ -261,7 +273,7 @@ import ConfutionCore
                 guard let weight = providerWeights[provider.id], weight > 0 else { return nil }
                 return .init(provider: provider, weight: weight)
             }
-            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected, protection: protection)
+            let item = try await weightedGate.prepare(snapshot: snapshot, paths: Array(paths), providers: selected, protection: protection, chunking: chunking)
             guard preparation == request else { await weightedGate.discard(id: item.id); return }
             weightedConsent = item
         } catch { if preparation == request { status = "请选择文件及有效的服务权重（1–100）；未发送源码。" } }

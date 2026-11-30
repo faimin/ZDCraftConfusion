@@ -9,6 +9,7 @@ public struct SourceTransmissionConsent: Identifiable, Sendable {
     public var checkpointID: UUID? = nil
     public var restoredCandidates: [RefactorCandidate] = []
     public var protection: RefactorProtection = .none
+    public var chunking: RefactorChunking = .none
 }
 
 /// One pending immutable scope; preparing another scope invalidates the old approval.
@@ -19,7 +20,7 @@ public actor RefactorConsentGate {
     public init(checkpointStore: RefactorCheckpointStore? = nil) { self.checkpointStore = checkpointStore }
 
     public func prepare(snapshot: ProjectSnapshot, paths: [String], provider: ProviderConfiguration, saveCheckpoint: Bool = false,
-                        protection: RefactorProtection = .none) throws -> SourceTransmissionConsent {
+                        protection: RefactorProtection = .none, chunking: RefactorChunking = .none) throws -> SourceTransmissionConsent {
         pending = nil
         preparation = UUID()
         guard !saveCheckpoint || checkpointStore != nil else { throw ProviderError.invalidConfiguration }
@@ -27,23 +28,23 @@ public actor RefactorConsentGate {
         let known = Set(snapshot.files.map(\.relativePath))
         guard !paths.isEmpty, paths.count <= 20_000, Set(paths).count == paths.count,
               paths.allSatisfy({ known.contains($0) }) else { throw ProviderError.invalidConfiguration }
-        let consent = SourceTransmissionConsent(id: UUID(), snapshot: snapshot, paths: paths.sorted(), provider: provider, saveCheckpoint: saveCheckpoint, protection: protection)
+        let consent = SourceTransmissionConsent(id: UUID(), snapshot: snapshot, paths: paths.sorted(), provider: provider, saveCheckpoint: saveCheckpoint, protection: protection, chunking: chunking)
         pending = consent
         return consent
     }
 
     public func prepareResume(id: UUID, snapshot: ProjectSnapshot, paths: [String], provider: ProviderConfiguration,
-                              protection: RefactorProtection = .none) async throws -> SourceTransmissionConsent {
+                              protection: RefactorProtection = .none, chunking: RefactorChunking = .none) async throws -> SourceTransmissionConsent {
         pending = nil
         let request = UUID()
         preparation = request
         try provider.validate()
         guard let checkpointStore else { throw ProviderError.invalidConfiguration }
-        let state = try await checkpointStore.resume(id: id, snapshot: snapshot, paths: paths, provenance: .init(providerID: provider.id, modelID: provider.modelID, templateVersion: protection.templateVersion(base: "refactor-v1")))
+        let state = try await checkpointStore.resume(id: id, snapshot: snapshot, paths: paths, provenance: .init(providerID: provider.id, modelID: provider.modelID, templateVersion: chunking.templateVersion(base: protection.templateVersion(base: "refactor-v1"))))
         try Task.checkCancellation()
         guard preparation == request else { throw CancellationError() }
         let consent = SourceTransmissionConsent(id: UUID(), snapshot: snapshot, paths: state.remainingPaths, provider: provider,
-            saveCheckpoint: true, checkpointID: id, restoredCandidates: state.candidates, protection: protection)
+            saveCheckpoint: true, checkpointID: id, restoredCandidates: state.candidates, protection: protection, chunking: chunking)
         pending = consent
         return consent
     }
@@ -58,7 +59,7 @@ public actor RefactorConsentGate {
         guard let consent = pending, consent.id == id else { throw ProviderError.invalidConfiguration }
         pending = nil
         let provenance = CandidateProvenance(providerID: consent.provider.id, modelID: consent.provider.modelID,
-            templateVersion: consent.protection.templateVersion(base: "refactor-v1"))
+            templateVersion: consent.chunking.templateVersion(base: consent.protection.templateVersion(base: "refactor-v1")))
         var checkpointID = consent.checkpointID
         if consent.saveCheckpoint, checkpointID == nil {
             guard let checkpointStore else { throw ProviderError.invalidConfiguration }
@@ -81,7 +82,7 @@ public actor RefactorConsentGate {
         let retained = consent.restoredCandidates.reduce(0) { $0 + $1.replacement.replacement.count }
         guard retained < 33_554_432 || consent.paths.isEmpty else { throw CandidateError.outputLimit }
         var result = try await RefactorCoordinator().generate(snapshot: consent.snapshot, paths: consent.paths, backend: backend,
-            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), protection: consent.protection, beforeRequest: beforeRequest, onCandidate: { candidate in
+            provenance: provenance, maxTotalCandidateBytes: max(1, 33_554_432 - retained), protection: consent.protection, chunking: consent.chunking, beforeRequest: beforeRequest, onCandidate: { candidate in
                 if let id, let store { try await store.record(candidate, id: id) }
             })
         result = RefactorResult(candidates: consent.restoredCandidates + result.candidates, failures: result.failures, checkpointID: checkpointID)
