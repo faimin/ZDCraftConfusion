@@ -93,7 +93,7 @@ import ConfutionCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        try Data("import Foundation\nclass A {}\n".utf8).write(to: root.appendingPathComponent("A.swift"))
+        try Data("import AppKit\nclass A {}\n".utf8).write(to: root.appendingPathComponent("A.swift"))
         let snapshot = try await ProjectScanner().scan(root: root, options: .init())
         let model = SwiftSymbolPanelModel(changeStore: ChangeStore(storageDirectory: root.appendingPathComponent("backups")))
         model.mappingJSON = "user mapping"

@@ -26,7 +26,7 @@ struct SwiftSymbolPanelView: View {
                 }
             }
             if !model.useObjectiveC {
-                Text("使用编译器 AST/USR 解析引用，以独立符号身份区分方法重载及不同作用域同名。当前仅独立标准库模块，最多 32 文件/4 MiB；拒绝 imports、宏、动态/协议/公开接口和无法确认的引用。方法保留参数标签。不是通用工程重命名。")
+                Text("使用编译器 AST/USR 解析引用，以独立符号身份区分方法重载及不同作用域同名。当前仅独立模块，最多 32 文件/4 MiB；只允许文件开头整行的 import Swift/Foundation/Dispatch/Darwin（含 Foundation 时每次需编译系统模块缓存，较慢），仅允许无插值的单行字符串（被重命名的名称出现在任何字符串中即拒绝，防止运行时按字符串查找）；拒绝其他 import、宏、插值/多行/原始字符串、动态/协议/公开接口和无法确认的引用。方法保留参数标签。不是通用工程重命名。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField("生成前缀（ASCII 标识符）", text: $model.prefix)

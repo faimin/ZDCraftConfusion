@@ -50,6 +50,7 @@ public actor SwiftSymbolTool {
         let root = snapshot.root.standardizedFileURL.resolvingSymlinksInPath()
         let files = snapshot.files.sorted { $0.relativePath < $1.relativePath }
         var seen: Set<String> = [], sources: [Data] = [], tokens: [[Token]] = []
+        var stringWords: Set<String> = []
         var total = 0
         for file in files {
             guard file.relativePath.hasSuffix(".swift"), seen.insert(file.relativePath.precomposedStringWithCanonicalMapping.lowercased()).inserted else { throw SwiftSymbolError.unsupported }
@@ -57,9 +58,10 @@ public actor SwiftSymbolTool {
             guard FileDigest.sha256(data) == file.sha256 else { throw ChangeError.conflict(file.relativePath) }
             guard data.count <= 4 * 1_048_576 - total else { throw CandidateError.outputLimit }
             total += data.count
-            let lexical = try lex(data)
+            let lexical = try lex(data, stringWords: &stringWords)
+            let imports = try leadingSystemImports(data, lexical)
             let prohibited: Set<String> = ["import", "macro", "protocol", "override", "dynamic", "public", "open", "objc", "extension", "typealias"]
-            guard !lexical.contains(where: { prohibited.contains($0.text) }) else { throw SwiftSymbolError.unsupported }
+            guard !lexical.dropFirst(imports).contains(where: { prohibited.contains($0.text) }) else { throw SwiftSymbolError.unsupported }
             sources.append(data); tokens.append(lexical)
         }
         let scopeHash = FileDigest.sha256(Data(files.map { "\($0.relativePath.utf8.count):\($0.relativePath):\($0.sha256)" }.joined(separator: "\n").utf8))
@@ -129,6 +131,8 @@ public actor SwiftSymbolTool {
             }
         }
         guard Set(entries.map(\.usr)).count == entries.count, Set(entries.map(\.replacement)).count == entries.count else { throw SwiftSymbolError.invalidMapping }
+        // A renamed name spelled inside any string may be a runtime lookup; refuse rather than leave it stale.
+        guard !entries.contains(where: { stringWords.contains($0.original) }) else { throw SwiftSymbolError.ambiguousReference }
         for entry in entries {
             guard declarations.contains(where: { $0.usr == entry.usr && $0.name == entry.original }), identifier(entry.replacement),
                   entry.replacement.utf8.count <= 128, !allNames.contains(entry.replacement) else { throw SwiftSymbolError.invalidMapping }
@@ -195,6 +199,28 @@ public actor SwiftSymbolTool {
         return .init(mapping: .init(schemaVersion: 1, kind: kind, scopeSHA256: scopeHash, entries: entries), candidates: candidates)
     }
 
+    /// SDK modules whose Swift overlays add no Objective-C runtime UI surface to this profile.
+    private static let systemModules: Set<String> = ["Swift", "Foundation", "Dispatch", "Darwin"]
+
+    /// Leading whole-module imports only: each `import <Module>` starts at column 0, names an
+    /// allowlisted SDK module and ends the line. Returns the number of tokens they occupy.
+    private func leadingSystemImports(_ data: Data, _ tokens: [Token]) throws -> Int {
+        let bytes = [UInt8](data)
+        var index = 0
+        while index < tokens.count, tokens[index].text == "import" {
+            guard index + 1 < tokens.count else { throw SwiftSymbolError.unsupported }
+            let keyword = tokens[index], module = tokens[index + 1]
+            guard keyword.start == 0 || bytes[keyword.start - 1] == 10,
+                  Self.systemModules.contains(module.text),
+                  bytes[keyword.end..<module.start].allSatisfy({ $0 == 32 || $0 == 9 }) else { throw SwiftSymbolError.unsupported }
+            var cursor = module.end
+            while cursor < bytes.count, bytes[cursor] == 32 || bytes[cursor] == 9 || bytes[cursor] == 13 { cursor += 1 }
+            guard cursor == bytes.count || bytes[cursor] == 10 else { throw SwiftSymbolError.unsupported }
+            index += 2
+        }
+        return index
+    }
+
     private func identifier(_ text: String) -> Bool {
         let bytes = Array(text.utf8)
         guard let first = bytes.first, first == 95 || (65...90).contains(first) || (97...122).contains(first) else { return false }
@@ -207,9 +233,10 @@ public actor SwiftSymbolTool {
         else if let array = value as? [Any] { for child in array { try walk(child, visit: visit) } }
     }
 
-    /// ASCII identifiers only. Skip nested comments and ordinary strings; refuse
-    /// interpolation/raw/multiline strings rather than miss embedded code.
-    private func lex(_ data: Data) throws -> [Token] {
+    /// ASCII identifiers only. Skip nested comments; single-line strings without interpolation are
+    /// skipped and their identifier-like words collected. Refuse interpolation, raw, multiline,
+    /// unterminated strings and unknown escapes rather than miss embedded code.
+    private func lex(_ data: Data, stringWords: inout Set<String>) throws -> [Token] {
         let bytes = Array(data); var index = 0; var result: [Token] = []
         guard String(data: data, encoding: .utf8) != nil, !bytes.contains(0) else { throw SwiftSymbolError.unsupported }
         while index < bytes.count {
@@ -228,7 +255,40 @@ public actor SwiftSymbolTool {
             }
             // String-based dynamic names and regex interpolation cannot be
             // established by this profile. Refuse rather than leave stale names.
-            if byte == 34 || byte == 47 { throw SwiftSymbolError.unsupported }
+            if byte == 34 {
+                guard !(index + 2 < bytes.count && bytes[index + 1] == 34 && bytes[index + 2] == 34) else { throw SwiftSymbolError.unsupported }
+                index += 1
+                var word: [UInt8] = []
+                func flush() {
+                    if let first = word.first, first == 95 || (65...90).contains(first) || (97...122).contains(first) {
+                        stringWords.insert(String(decoding: word, as: UTF8.self))
+                    }
+                    word = []
+                }
+                while true {
+                    guard index < bytes.count, bytes[index] != 10, bytes[index] != 13 else { throw SwiftSymbolError.unsupported }
+                    let c = bytes[index]
+                    if c == 34 { flush(); index += 1; break }
+                    if c == 92 {
+                        flush()
+                        guard index + 1 < bytes.count else { throw SwiftSymbolError.unsupported }
+                        let escaped = bytes[index + 1]
+                        if [48, 92, 116, 110, 114, 34, 39].contains(escaped) { index += 2; continue }
+                        guard escaped == 117, index + 2 < bytes.count, bytes[index + 2] == 123 else { throw SwiftSymbolError.unsupported }
+                        var cursor = index + 3, digits = 0
+                        while cursor < bytes.count, digits < 8, (48...57).contains(bytes[cursor]) || (65...70).contains(bytes[cursor]) || (97...102).contains(bytes[cursor]) {
+                            cursor += 1; digits += 1
+                        }
+                        guard digits > 0, cursor < bytes.count, bytes[cursor] == 125 else { throw SwiftSymbolError.unsupported }
+                        index = cursor + 1
+                        continue
+                    }
+                    if c == 95 || (65...90).contains(c) || (97...122).contains(c) || (48...57).contains(c) { word.append(c) } else { flush() }
+                    index += 1
+                }
+                continue
+            }
+            if byte == 47 { throw SwiftSymbolError.unsupported }
             guard byte < 128, ![35, 64, 96, 92].contains(byte) else { throw SwiftSymbolError.unsupported }
             if byte == 95 || (65...90).contains(byte) || (97...122).contains(byte) {
                 let start = index; index += 1
