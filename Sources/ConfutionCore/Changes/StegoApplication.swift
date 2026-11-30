@@ -33,18 +33,21 @@ public actor StegoApplication {
         var seen: Set<String> = []
         for item in replacements {
             guard seen.insert(item.relativePath.precomposedStringWithCanonicalMapping.lowercased()).inserted,
-                  URL(fileURLWithPath: item.relativePath).pathExtension.lowercased() == "png",
+                  let format = StegoCarrier.format(forPathExtension: URL(fileURLWithPath: item.relativePath).pathExtension),
+                  StegoCarrier.format(of: item.replacement) == format,
                   item.replacement.count <= PNGCarrier.maxCarrierBytes else { throw StegoError.invalidCarrier }
             total += item.replacement.count
             guard total <= StegoShard.maxAggregateCarrierBytes else { throw StegoError.sizeLimit }
-            _ = try PNGCarrier.extract(from: item.replacement)
+            _ = try StegoCarrier.extract(from: item.replacement)
         }
         let changes = ChangeSet(projectRoot: root, replacements: replacements)
         let previews = try await store.preview(changes, maxFileBytes: PNGCarrier.maxCarrierBytes,
             maxTotalBytes: 2 * StegoShard.maxAggregateCarrierBytes)
         try Task.checkCancellation()
         for preview in previews {
-            _ = try PNGCarrier.capacity(of: preview.original)
+            // The project file must already be an unpayloaded carrier of the same format.
+            guard StegoCarrier.format(of: preview.original) == StegoCarrier.format(of: preview.replacement) else { throw StegoError.invalidCarrier }
+            _ = try StegoCarrier.capacity(of: preview.original)
         }
         let approval = StegoApplicationApproval(id: UUID(), root: root, previews: previews)
         pending = Pending(approval: approval, changes: changes, device: identity.0, inode: identity.1)

@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name = 'ConfutionStegoLoader'
   s.version = '1.0.0'
-  s.summary = 'Authenticated PNG resource loader for the Confution-owned v1 format.'
+  s.summary = 'Authenticated PNG/JPEG resource loader for the Confution-owned v1 format.'
   s.description = 'AES-256-GCM resource extraction. No embedded keys, source execution, downloads or original Confution format compatibility.'
   s.homepage = 'https://example.invalid/confution-native'
   s.author = 'Confution Native contributors'

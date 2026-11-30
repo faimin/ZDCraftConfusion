@@ -71,9 +71,9 @@ public enum StegoShard {
             guard bytes <= maxAggregateCarrierBytes else { throw StegoError.sizeLimit }
         }
         let shards = try split(StegoContainer.seal(payload, key: key), count: carriers.count)
-        let outputSize = bytes + shards.reduce(0) { $0 + $1.count + 12 }
+        let outputSize = bytes + shards.reduce(0) { $0 + $1.count + StegoCarrier.maxOverhead(forContainerBytes: $1.count) }
         guard outputSize <= maxAggregateCarrierBytes else { throw StegoError.sizeLimit }
-        return try zip(shards, carriers).map { try PNGCarrier.embed($0, in: $1) }
+        return try zip(shards, carriers).map { try StegoCarrier.embed($0, in: $1) }
     }
 
     private static func be(_ n: Int) -> Data {
