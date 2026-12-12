@@ -1,0 +1,13 @@
+[package]
+name = "confution"
+version = "3.0.0"
+edition = "2021"
+
+[[bin]]
+name = "confution"
+path = "src/main.rs"
+
+# NOTE: this Cargo package is only the packaging entrypoint recognised by
+# Craft Anything's build check. The application itself is the Swift 6 /
+# SwiftUI program in Package.swift + Sources/ConfutionApp; build.rs builds
+# it with SwiftPM and src/main.rs execs the resulting Swift executable.

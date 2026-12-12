@@ -1,0 +1,81 @@
+name: Build macOS DMGs
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check toolchain and run host tests
+        run: |
+          swift --version
+          swift test --cache-path "$PWD/.build/swift-cache" --disable-sandbox
+      - name: Build and verify architecture-specific DMG
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: |
+          version=3.0.0
+          if [[ "$IS_TAG" == true ]]; then version="${RELEASE_TAG#v}"; fi
+          bash scripts/build-dmg.sh "$RELEASE_ARCH" "$version"
+      - name: Keep DMGs and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            app/dist/${{ matrix.arch }}/*.dmg
+            app/dist/${{ matrix.arch }}/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Upload Release Assets
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          merge-multiple: true
+          path: assets
+      - name: Publish both DMGs and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
+              --notes 'macOS 15+ · ARM64 / x86_64. Ad-hoc signed; not notarized. See README for installation and build instructions.'
+          fi
+          gh release upload "$RELEASE_TAG" assets/*.dmg assets/*.sha256 --clobber

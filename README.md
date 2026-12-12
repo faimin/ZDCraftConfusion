@@ -1,50 +1,58 @@
-# Confution Native
+# ZDCraftConfusion
 
-原生 macOS 代码工具工作台。目标是功能等价复刻 Confution 并扩展云端与本机 AI 模型；**目前仅基础阶段，不是完整复刻成品**。
+Swift 6、SwiftUI 与 Swift Concurrency 构建的 macOS 代码重构工作台。**当前可运行版本位于 `app/`**，提供 AI 候选生成与差异预览、失败文件选择重试、代码版本切换，以及 Swift / Objective-C / Pod 命名、代码注入和数据隐写工具。
 
-## 环境与运行
+支持本机智能体、OpenAI 兼容接口及本机模型运行方式。服务可用性取决于安装、登录、模型和工程环境；已实现策略与未验证边界分别记录在手册中，不声称与原程序完全等价。
 
-- macOS 15+，Apple Silicon 优先；Swift 6+ / Xcode 工具链。
-- 无第三方依赖；Swift 6 严格并发、SwiftUI、Observation、actor、CryptoKit、Swift Testing。
+## 文档
+
+- [架构与代码导航](app/docs/ARCHITECTURE.zh-Hans.md)
+- [安装、模型配置与使用方式](app/docs/USAGE.zh-Hans.md)
+- [原版混淆与重构策略手册](app/Sources/ConfutionApp/Resources/Original-Obfuscation-Handbook.zh-Hans.md)
+- [规则参数与证据](app/MECHANICS.md) · [机器可读参数](app/mechanics.json)
+- [构建、双架构 DMG 与自动发布](app/docs/RELEASING.zh-Hans.md)
+- [第三方资源与许可](app/CREDITS.md)
+
+## 本机构建
+
+要求 macOS 15+、Swift 6+（Xcode 或兼容 Command Line Tools）；运行当前工具本身不需要 Xcode 工程。
 
 ```sh
-rtk proxy swift test
-rtk proxy swift run ConfutionApp
-rtk proxy bash scripts/build-app.sh
-rtk proxy open dist/Confution.app
+cd app
+swift test --cache-path .build/swift-cache --disable-sandbox
+bash scripts/build-app.sh
+open Confution.app
 ```
 
-本地 `.app` 使用 ad-hoc 签名，未公证、未安装到 Applications；不保证其他机器的 Gatekeeper 接受。打包脚本不包含 reference 分析样本。
+在仓库根目录分别构建两种 CPU 架构：
 
-## 当前真实能力
+```sh
+bash app/scripts/build-dmg.sh arm64 3.0.0
+bash app/scripts/build-dmg.sh x86_64 3.0.0
+```
 
-- 项目目录选择、Swift/OC/Dart 源文件扫描、稳定相对路径、大小与 SHA-256。
-- 默认排除 .git/Pods/build/DerivedData，不跟随符号链接；20,000 源文件、每文件 10 MiB、200,000 总目录项上限。
-- 可取消扫描、持久化任务、事务恢复列表。
-- Core 变更预览/应用/恢复、外部修改冲突检测、备份与 journal、多文件中断恢复；由自动测试验证。
-- UI 不提供演示改写。已有事务可确认恢复；业务变更生成和应用界面仍待后续接入。
+安装包与 SHA-256 校验文件在 `app/dist/<架构>/`。脚本核对架构、版本、签名并验证 DMG。当前包采用 **ad-hoc 签名，未经过 Apple 公证**。
 
-- Core AI 接入：非敏感服务配置、Keychain 封装、OpenAI兼容/Anthropic/Gemini/Ollama/LM Studio 请求与流式解析、模型发现、取消与有界响应。已用隔离 fixture 与真实 loopback HTTP 测试，尚未用真实凭据/模型验收。
-- AI 模型界面提供显式配置、查询与合成提示词验证入口；密钥不回填，端点变更不沿用旧凭据。
-- 全量 AI 页面提供扫描文件多选、端点/模型/范围确认后生成候选及原文/候选并排预览。未确认不发送源码。
-- Swift 候选可显式调用本机编译器作 parse-only 语法检查（有界私有临时文件、取消/超时、进程数限制）。通过后可审阅当前单文件并再次确认备份应用；不是类型/构建/行为验证，不自动批量应用。其他语言尚不能应用。事务可在任务与恢复中恢复。
-- Git 增量页面查询当前工作树变更并复用候选流程；支持嵌套项目、特殊文件名和重命名。暂存生成/指定基准尚待实现；过滤器配置仓库（含 LFS）当前安全阻断，子模块不处理。
-- Git 增量提供独立暂存文本预览，按索引对象 ID 读取原始 blob，不拿工作树冒充暂存内容；指定提交基准和暂存应用仍待实现。
-- 暂存预览支持单文件远端候选生成：独立确认 blob/端点/模型，发送前重查索引；原文与候选并排查看。没有应用入口、不写索引/工作树，暂存本机模型/批量/指定基准仍待实现。
-- Git 支持显式解析提交/分支/标签并固定提交 ID，按项目相对路径读取历史文本及独立确认的远端候选；不 checkout、不 fetch、不应用。历史对象检查不是完整基准 Diff，后者仍待实现。
-- 支持两个固定提交的原始树差异清单（新增/修改/删除/类型变更），嵌套项目相对路径和目标 blob 读取；子模块/符号链接/删除项只报告，重命名按删增处理。完整文本 Diff、批量二进制报告和过滤器/LFS 支持仍待实现。
-- 固定提交差异可查看有界全文统一 Diff（含删除文本和末尾换行标记，差异中段按删增展示、非最小编辑），单项二进制/非 UTF-8 内容只报告。无外部 diff/textconv 调用；批量二进制报告及过滤器/LFS 支持仍待实现。
-- 提交比较页支持显式批量文件类型检查（默认最多 200 项，每侧 1 MiB、总预算 32 MiB），检查两侧并保留已删除二进制报告；超限/非普通文件/对象不可用单列，不 fetch、不发送、不执行转换。过滤器/LFS 支持仍待实现。
-- 索引/历史候选拒绝已识别的 LFS 指针（含已识别但不支持的格式），批量报告单列 LFS，不把指针当实际源码。不会启动 LFS 或下载资源；实际 LFS 资源读取及过滤器支持仍待实现。
-- 模型页面新增本机文件只读识别：显式选择 GGUF 或 safetensors/MLX 候选目录，检查有界元数据和缺失配套文件，不下载或修改缓存。文件识别不显示为已验证可生成。
-- GGUF 可显式选择可信 llama.cpp CLI 并运行固定合成提示词验证、取消；后端使用离线参数和私有临时提示词。不自动下载或切云端；尚未完成真实模型验收、版本兼容探测、内存预算及源码候选接入，MLX 推理仍待实现。
-- 每次 GGUF 生成先做有界帮助参数能力检查，拒绝未声明所需参数的运行时。本机模型/运行时可保存为只读授权书签并显式读取；能力声明不等于真实模型已验证，仍需实际版本/模型联调。
-- 全量/工作树增量候选页面可选择已保存 GGUF 配置，单独确认模型、程序和源码范围后本机生成；不走云端或自动应用。文件身份预检不能防御恶意本机竞态。真实 CLI/模型候选联调尚未验收。
+## GitHub 自动发布
 
-待实现：真实云端/本地模型验收、全量/增量重构闭环、Swift/OC/Pod/Flutter 专项变换、注入和隐写。未实现业务导航明确标记待实现，不返回假成功。
+[工作流](.github/workflows/macos-release.yml) 在分支更新、PR 和手动触发时测试、生成双架构安装包并保存 Actions artifacts。推送 `vX.Y.Z` 标签后，两个 DMG 和校验文件自动上传到 GitHub Release 的 **Assets**；两个构建均成功才发布。
 
-## 数据与安全边界
+```sh
+git push -u origin HEAD
+git tag v3.0.0
+git push origin v3.0.0
+```
 
-应用数据在 `~/Library/Application Support/ConfutionNative/`。当前 UI 仅在点击查询/验证时联系已保存的端点，生成验证只发送固定合成提示词，不发送项目源码，不自动下载模型。网络后端拒绝重定向；无凭据阻断云端，不自动回退。自动测试只操作隔离目录、合成输入及 loopback 服务，不发送真实源码。备份/journal 属于本机敏感数据，请妥善保管；当前未沙盒化。哈希预检不能防御恶意本机进程在检查与写入之间竞态替换路径，不应在对抗性共享目录使用。
+准备发布时选择新版本标签；本次配置不会自动推送或创建远端 Release。测试运行于 runner 自身架构，两种发行架构分别交叉构建和检查；另一架构运行兼容性需相应设备验证。
 
-设计、完整功能矩阵与后续路线见 `docs/superpowers/`；实际验证见 `docs/validation/foundation.md` 和 `docs/validation/ai-transport.md`。
+## 目录
+
+| 目录 | 内容 |
+| --- | --- |
+| `app/Sources/ConfutionApp/` | 当前界面、模型接入、重构与文件操作 |
+| `app/Tests/ConfutionAppTests/` | 使用隔离项目的回归测试 |
+| `app/scripts/`、`app/docs/` | 当前打包、架构、使用及发布文档 |
+| `.github/workflows/` | 双架构构建与 Release Assets |
+| 根目录 `Sources/`、`Tests/`、`docs/` | 保留的早期 foundation 与历史设计 |
+
+根目录旧 Swift 包和脚本不参与当前发行，当前打包及 CI 明确使用 `app/`。调查样本、原程序、日志、账号配置、密钥、模型权重与构建产物不应提交到 Git。

@@ -1,0 +1,1396 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "outer entry (bootloader _main)",
+      "group": "program",
+      "value": "0x10000a2d8",
+      "source": "native_functions_list ev_75e1b4f37548e85af1a8578cf42b3b8b89176b512aa1d043d241f8aa53d86995"
+    },
+    {
+      "name": "find_source_files function",
+      "group": "scan",
+      "value": "0x100c1c048",
+      "source": "native_function_pseudocode ev_36d47f6ab57e1413ea582ece75d257d30c1a0a660206b84b587794dd1bdf27d3"
+    },
+    {
+      "name": "find_source_files genobj context",
+      "group": "scan",
+      "value": "0x100c1c168",
+      "source": "native_function_pseudocode ev_50af5c7a4798156bd2511c706fb72a9aba49533f1493201a7916e46634d10dbf"
+    },
+    {
+      "name": "refactor source extensions",
+      "group": "scan",
+      "value": "[\".m\", \".mm\", \".swift\"]",
+      "source": "constant tuple T3 in find_source_files context constants"
+    },
+    {
+      "name": "scan file/entry/size caps",
+      "group": "scan",
+      "value": "none in original (no 20000 / 10485760 int constants in constant_bin)",
+      "source": "LEB128 search of constant_bin; genobj pseudocode ev_50af5c7a4798156bd2511c706fb72a9aba49533f1493201a7916e46634d10dbf"
+    },
+    {
+      "name": "follow symlinks",
+      "group": "scan",
+      "value": false,
+      "source": "os.walk default followlinks=False in find_source_files (derived)"
+    },
+    {
+      "name": "default blacklist rules",
+      "group": "settings",
+      "value": "[\".*\\\\.test\\\\.(m|h|swift|mm)$\", \".*/build/.*\", \".*/DerivedData/.*\", \".*/AMDebugTool/.*\", \".*/TLPhotoPicker/.*\", \".*/MMNetwork/.*\", \".*/LMBetaModule/.*\", \".*/LMLogModule/.*\"]",
+      "source": "BlacklistManager default list L8 in constant_bin"
+    },
+    {
+      "name": "consecutive failure warning threshold",
+      "group": "scan",
+      "value": 5,
+      "unit": "files",
+      "source": "l\\x05 in _record_failure constants @0x10238b73f (refactor) and @0x1023838b0 (flutter), before warning text; _record_failure pseudocode ev_ef8ce8e96fb5a18b273d31b20c3a155a584fdf0753b3ee07521756a4459ad51b"
+    },
+    {
+      "name": "AI request function (no internal retry)",
+      "group": "ai",
+      "value": "0x1004aab44",
+      "source": "native_function_pseudocode ev_9fa124056ec07ea96487c5592ac02116afafaf62ea5334d5bec101ee831cb378"
+    },
+    {
+      "name": "retry caller (refactor tracked)",
+      "group": "ai",
+      "value": "0x100e405f4",
+      "source": "native_function_pseudocode ev_f1a34ba9fa8abeb4ef6cc6cb9fc449cc21af6f46ecc3124bffde1291646385ec"
+    },
+    {
+      "name": "retry caller (flutter)",
+      "group": "ai",
+      "value": "0x100b74448",
+      "source": "native_function_pseudocode ev_eddcf430b127c6232d14ac9bfaa2eb979964171e350bd04fa12bb5b2f29e1fe1"
+    },
+    {
+      "name": "max attempts per chunk",
+      "group": "ai",
+      "value": 3,
+      "unit": "attempts",
+      "source": "l03 in caller constants; failure log (尝试 n/3)"
+    },
+    {
+      "name": "retry base delay",
+      "group": "ai",
+      "value": 2,
+      "unit": "seconds",
+      "source": "l02 base_delay in caller constants"
+    },
+    {
+      "name": "rate limit status code",
+      "group": "ai",
+      "value": 429,
+      "source": "lad03 in flutter caller constants"
+    },
+    {
+      "name": "success status code",
+      "group": "ai",
+      "value": 200,
+      "source": "lc801 in caller constants"
+    },
+    {
+      "name": "request timeout default",
+      "group": "ai",
+      "value": 300,
+      "unit": "seconds",
+      "source": "lac02 in get_session constants"
+    },
+    {
+      "name": "temperature",
+      "group": "ai",
+      "value": 0.3,
+      "source": "double constant f333333d33f in payload builders"
+    },
+    {
+      "name": "max output tokens per request",
+      "group": "ai",
+      "value": 8192,
+      "source": "l80@ (8192) max_tokens/maxOutputTokens"
+    },
+    {
+      "name": "default model (non-Gemini fallback)",
+      "group": "ai",
+      "value": "gpt-4",
+      "source": "config.get(model, gpt-4) in flutter caller"
+    },
+    {
+      "name": "weighted api function",
+      "group": "ai",
+      "value": "0x1004a3f98",
+      "source": "native_function_pseudocode ev_b223d05db55cdd28c89ac82675e5c45dada17ed796678aa2727831b189c5abc6"
+    },
+    {
+      "name": "default load balance strategy",
+      "group": "ai",
+      "value": "权重轮询",
+      "source": "CodeProcessorConfigManager default_config"
+    },
+    {
+      "name": "rate limit check function",
+      "group": "ai",
+      "value": "0x1004a7ae0",
+      "source": "native_function_pseudocode ev_c6b33173a99abd83e8c745427b144d06522ed77f3d0fed5df7a35a570eb503e1"
+    },
+    {
+      "name": "rate limit fallback per minute",
+      "group": "ai",
+      "value": 60,
+      "unit": "requests/min",
+      "source": "l< (60) config.get(rate_limit,60); timedelta(minutes=1)"
+    },
+    {
+      "name": "create session function",
+      "group": "ai",
+      "value": "0x10049f44c",
+      "source": "native_function_pseudocode ev_8723f5684714ab63c00aa5895efe8a7c45c95fca87db61f8a238b1248cab5696"
+    },
+    {
+      "name": "concurrent limit clamp",
+      "group": "ai",
+      "value": "1..30",
+      "source": "constants l01 and l1e (30) with min/max in _create_session"
+    },
+    {
+      "name": "adapter retry total",
+      "group": "ai",
+      "value": 2,
+      "source": "l02 amount in _create_session constants (derived)"
+    },
+    {
+      "name": "api providers",
+      "group": "ai",
+      "value": "[\"Google Gemini\", \"Doubao\", \"OpenAI\", \"Other\"]",
+      "source": "APIConfigDialog provider_combo L4"
+    },
+    {
+      "name": "api dialog default config",
+      "group": "ai",
+      "value": "{\"name\": \"\", \"provider\": \"Doubao\", \"api_key\": \"\", \"api_url\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"model\": \"\", \"multimodal\": false, \"max_input_tokens\": 30000, \"max_output_tokens\": 32000, \"enabled\": true, \"weight\": 1, \"concurrent_limit\": 1, \"rate_limit\": 1, \"timeout\": 300}",
+      "source": "D13 default dict in api_config_dialog constants (LEB decoded)"
+    },
+    {
+      "name": "provider default urls",
+      "group": "ai",
+      "value": "{\"Doubao\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"OpenAI\": \"https://api.openai.com/v1/chat/completions\", \"Google Gemini\": \"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent\"}",
+      "source": "on_provider_changed constants"
+    },
+    {
+      "name": "max_input_tokens spinbox range",
+      "group": "ai",
+      "value": "1000..200000000",
+      "source": "setMinimum 1000 setMaximum 200000000"
+    },
+    {
+      "name": "weight spinbox range",
+      "group": "ai",
+      "value": "1..10",
+      "source": "l01/l0a in weight_spinbox constants"
+    },
+    {
+      "name": "flutter max_input_tokens default",
+      "group": "flutter",
+      "value": 50000,
+      "source": "ld08603 in default_flutter_config; config.get(max_input_tokens,50000)"
+    },
+    {
+      "name": "flutter SKIP_DIRS",
+      "group": "flutter",
+      "value": "[\"ios\", \".pub\", \"build\", \"android\", \".idea\", \"linux\", \"test\", \".pub-cache\", \".git\", \"macos\", \".vscode\", \"integration_test\", \"windows\", \".dart_tool\", \"web\"]",
+      "source": "S15 set in flutter_refactor_task_manager module constants"
+    },
+    {
+      "name": "flutter skip suffixes",
+      "group": "flutter",
+      "value": "[\".g.dart\", \".freezed.dart\"]",
+      "source": "_should_skip_file constants"
+    },
+    {
+      "name": "dart split regex",
+      "group": "flutter",
+      "value": "((?:@\\w+(?:\\([^)]*\\))?\\s*)*(?:abstract\\s+)?(?:class|mixin|extension)\\s+\\w+[^{]*\\{)",
+      "source": "DartParser.split_code constants"
+    },
+    {
+      "name": "swift extract function",
+      "group": "swift",
+      "value": "0x100ca6730",
+      "source": "native_function_pseudocode ev_6daaf44aef3e37805de812e15822a7c2ddff31c818814d56c11847e4fcb11018"
+    },
+    {
+      "name": "swift decl kinds",
+      "group": "swift",
+      "value": "[\"source.lang.swift.decl.class\", \"source.lang.swift.decl.struct\"]",
+      "source": "_process_structure constants; keys key.kind/key.name/key.substructure"
+    },
+    {
+      "name": "swift extraction tool",
+      "group": "swift",
+      "value": "sourcekitten structure --file <path>",
+      "source": "extract_class_names constants"
+    },
+    {
+      "name": "min class name length default",
+      "group": "swift",
+      "value": 7,
+      "source": "l07 in default_swift_config and _process_structure"
+    },
+    {
+      "name": "swift class prefix default",
+      "group": "swift",
+      "value": "MC",
+      "source": "default_swift_config class_prefix"
+    },
+    {
+      "name": "swift naming strategy default",
+      "group": "swift",
+      "value": "mixed",
+      "source": "default_swift_config naming_strategy"
+    },
+    {
+      "name": "oc method regex",
+      "group": "oc",
+      "value": "[-+]\\s*\\([^)]+\\)\\s*(\\w+)(?::\\s*\\([^)]+\\)\\s*(\\w+))?",
+      "source": "method_obfuscator_manager method_pattern"
+    },
+    {
+      "name": "oc selector regex",
+      "group": "oc",
+      "value": "@selector\\s*\\(\\s*(\\w+)(?::\\s*(\\w+))?\\s*\\)",
+      "source": "selector_pattern"
+    },
+    {
+      "name": "oc method config source extensions",
+      "group": "oc",
+      "value": "[\".m\", \".h\", \".mm\", \".pch\"]",
+      "source": "default_method_config L4"
+    },
+    {
+      "name": "oc method prefix default",
+      "group": "oc",
+      "value": "method",
+      "source": "default_method_config method_prefix"
+    },
+    {
+      "name": "autoscan default filter prefixes",
+      "group": "oc",
+      "value": "[\"init\", \"set\", \"get\", \"test\", \"_\"]",
+      "source": "AutoScanDialog prefix_filter_edit default text"
+    },
+    {
+      "name": "safe replace function",
+      "group": "oc",
+      "value": "0x100c5ac30",
+      "source": "native_function_pseudocode ev_192e86b09d8ae85ef408d5adaf51c801be4c2d5b36e5b3d4f5390fe19c0c99b0"
+    },
+    {
+      "name": "pod execute_rename function",
+      "group": "pod",
+      "value": "0x100bff014",
+      "source": "native_function_pseudocode ev_790ab5fc1636953f82d867ec5c670c8752449dfb4177cad4a4506d1f1091889f"
+    },
+    {
+      "name": "pod auto-name strategies",
+      "group": "pod",
+      "value": "[\"添加前缀\", \"添加后缀\", \"替换部分字符\"]",
+      "source": "auto_generate_names dialog in pod_rename_tab constants"
+    },
+    {
+      "name": "pod rename walk skip dirs",
+      "group": "pod",
+      "value": "[\".git\", \"Pods\", \".svn\", \"Carthage\"]",
+      "source": "S4 in replace_in_project constants"
+    },
+    {
+      "name": "pod rename ignore suffixes",
+      "group": "pod",
+      "value": "[\".framework\", \".xcframework\", \".bundle\"]",
+      "source": "T3 in replace_in_project constants"
+    },
+    {
+      "name": "injection base init",
+      "group": "injection",
+      "value": "0x100443498",
+      "source": "native_function_pseudocode ev_b425e23c682a9ffb8b9404644794dff8eacba54702637840e8a3498f6d4e2d01"
+    },
+    {
+      "name": "injection complexity range/default",
+      "group": "injection",
+      "value": "1..5 default 3",
+      "source": "complexity_spin setMinimum(1) setMaximum(5) setValue(3)"
+    },
+    {
+      "name": "injection ratio default",
+      "group": "injection",
+      "value": 30,
+      "unit": "%",
+      "source": "ratio_slider setValue(30), range 0..100"
+    },
+    {
+      "name": "injection positions",
+      "group": "injection",
+      "value": "[\"方法开始\", \"方法中间\", \"方法结束\", \"随机位置\", \"多个位置\"]",
+      "source": "position_combo L5; enum map start/middle/end/random/multiple"
+    },
+    {
+      "name": "control-flow flattening min complexity",
+      "group": "injection",
+      "value": 4,
+      "unit": "level",
+      "source": "checkbox label 控制流平坦化（复杂度≥4生效） @0x102451047"
+    },
+    {
+      "name": "injection default filter patterns",
+      "group": "injection",
+      "value": "[\"^preferred.*Instance$\", \"^reuse.*Identifier$\", \"^description$\", \"^debugDescription$\", \"^hash$\", \"^isEqual.*\", \"^copy.*\", \"^mutableCopy.*\"]",
+      "source": "filter_patterns_edit default L8"
+    },
+    {
+      "name": "stego core config chunk_size",
+      "group": "steganography",
+      "value": 65536,
+      "unit": "bytes",
+      "source": "l808004 in SteganographyConfig constants"
+    },
+    {
+      "name": "stego ui chunk sizes",
+      "group": "steganography",
+      "value": "[2048, 4096, 8192, 16384, 32768]",
+      "source": "chunk_size_combo L5; setCurrentIndex(1) default 4096"
+    },
+    {
+      "name": "stego version",
+      "group": "steganography",
+      "value": "1.0.0",
+      "source": "SteganographyConfig version / version_edit default"
+    },
+    {
+      "name": "stego marker",
+      "group": "steganography",
+      "value": "deadbeef53544547",
+      "source": "bytes constant c<deadbeefSTEG> in create_carrier_payload constants"
+    },
+    {
+      "name": "stego header format",
+      "group": "steganography",
+      "value": "marker8 + BE32 total_chunks + BE16 chunk_count + (BE32 id + BE32 len + data)*n + BE32 crc32",
+      "source": "SteganographyCore docstring and struct.pack >I/>H constants"
+    },
+    {
+      "name": "stego compression",
+      "group": "steganography",
+      "value": "zlib.compress(level=6)",
+      "source": "prepare_payload constants l06 level kwarg"
+    },
+    {
+      "name": "stego xor formula",
+      "group": "steganography",
+      "value": "b ^ key_bytes[i % len(key_bytes)], key_bytes=key.encode(utf-8)",
+      "source": "_xor_encrypt @0x1004c274c pseudocode ev_27186b6c478a62ec3eee9833c63b00b24a665f4775a3678b3391bc74a393b028"
+    },
+    {
+      "name": "stego auto key bytes",
+      "group": "steganography",
+      "value": 16,
+      "unit": "bytes hex (32 chars)",
+      "source": "secrets.token_hex(l10) in prepare_payload group"
+    },
+    {
+      "name": "stego prepare_payload function",
+      "group": "steganography",
+      "value": "0x1004b7cb4",
+      "source": "native_function_pseudocode ev_e5c8db92773fe0cd5cf4e148e7b2cb0fc99e072c74156d141814d73390668ebc"
+    },
+    {
+      "name": "stego split_data function",
+      "group": "steganography",
+      "value": "0x1004b9528",
+      "source": "native_function_pseudocode ev_1d0a16da88ae57804e3aaf5940a1e673440e7ad5f9ded21aa1b8f4491d63b0e1"
+    },
+    {
+      "name": "stego safe extensions (manager)",
+      "group": "steganography",
+      "value": "[\".json\", \".dat\", \".mp3\", \".bin\", \".plist\", \".lottie\", \".mp4\", \".svga\"]",
+      "source": "SAFE_EXTENSIONS S8 class attribute"
+    },
+    {
+      "name": "stego ui carrier extensions",
+      "group": "steganography",
+      "value": "[\".json\", \".svga\", \".plist\", \".mp4\", \".mp3\", \".png\", \".jpg\", \".jpeg\", \".webp\", \".gif\", \".lottie\", \".dat\", \".bin\"]",
+      "source": "SteganographyScanWorker SAFETY_LEVELS D13 keys"
+    },
+    {
+      "name": "stego low safety extensions",
+      "group": "steganography",
+      "value": "[\".png\", \".jpg\", \".jpeg\"]",
+      "source": "T3 tuple in scan worker run constants"
+    },
+    {
+      "name": "git refactor max_workers",
+      "group": "git",
+      "value": 4,
+      "source": "l04 in default_git_refactor_config"
+    },
+    {
+      "name": "git refactor auto_save_interval",
+      "group": "git",
+      "value": 5,
+      "unit": "seconds (config value)",
+      "source": "l05 in default_git_refactor_config"
+    },
+    {
+      "name": "git refactor file extensions",
+      "group": "git",
+      "value": "[\".m\", \".mm\", \".swift\"]",
+      "source": "default_git_refactor_config file_extensions L3"
+    },
+    {
+      "name": "skip files default",
+      "group": "progress",
+      "value": 0,
+      "unit": "files",
+      "source": "reference/full-basic.png + skip_files constants"
+    },
+    {
+      "name": "log entries kept",
+      "group": "logs",
+      "value": "unlimited (no setMaximumBlockCount in original)",
+      "source": "absence in constant_bin; previous 200 was invented"
+    },
+    {
+      "name": "window title",
+      "group": "ui",
+      "value": "Confution - Modern Code Refactoring Tool",
+      "source": "reference/full-basic.png"
+    },
+    {
+      "name": "accent blue",
+      "group": "ui",
+      "value": "#1F6FEB",
+      "source": "Raw pixel sampling of reference/full-basic.png with NSBitmapImageRep.getPixel; sRGB accent"
+    },
+    {
+      "name": "acp protocol version",
+      "group": "acp",
+      "value": 1,
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; protocolVersion in initialize request/response"
+    },
+    {
+      "name": "acp client fs readTextFile",
+      "group": "acp",
+      "value": true,
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; clientCapabilities.fs.readTextFile=true"
+    },
+    {
+      "name": "acp client fs writeTextFile",
+      "group": "acp",
+      "value": true,
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; clientCapabilities.fs.writeTextFile=true"
+    },
+    {
+      "name": "acp client terminal capability",
+      "group": "acp",
+      "value": false,
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; clientCapabilities.terminal=false (unsupported terminal requests answered -32601)"
+    },
+    {
+      "name": "acp initialize method",
+      "group": "acp",
+      "value": "initialize",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; first JSON-RPC request on stdio"
+    },
+    {
+      "name": "acp session_new method",
+      "group": "acp",
+      "value": "session/new",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; params cwd + mcpServers=[]"
+    },
+    {
+      "name": "acp session_prompt method",
+      "group": "acp",
+      "value": "session/prompt",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; prompt=[{type:text,text}]"
+    },
+    {
+      "name": "acp session update chunk",
+      "group": "acp",
+      "value": "agent_message_chunk",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; session/update notification content.type=text"
+    },
+    {
+      "name": "acp prompt stop reason",
+      "group": "acp",
+      "value": "end_turn",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; result.stopReason"
+    },
+    {
+      "name": "acp default permission policy",
+      "group": "acp",
+      "value": "自动允许",
+      "source": "User request 2026-12-11 Full access; AppState default and WorkspaceConfiguration.restore v1..3; isolated migration tests"
+    },
+    {
+      "name": "acp discovery candidates",
+      "group": "acp",
+      "value": "[opencode acp, claude-code-acp, codex-acp, gemini --experimental-acp, goose acp]",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; local agent entrypoints; custom command also allowed"
+    },
+    {
+      "name": "acp client name/version",
+      "group": "acp",
+      "value": "Confution/3.0.0",
+      "source": "ACP extension (this build), verified against local opencode 2.2.7 acp initialize/session_new/session_prompt exchange; clientInfo in initialize"
+    },
+    {
+      "name": "find_dart_files function",
+      "group": "flutter",
+      "value": "0x100b5f430",
+      "source": "native_function_pseudocode ev_81f4edec5d449b3050a419096aebd89042acd712a45837c7a9dfbadb46aff2f3"
+    },
+    {
+      "name": "find_dart_files genobj context",
+      "group": "flutter",
+      "value": "0x100b5f560",
+      "source": "native_function_pseudocode ev_3165b70bbdbcb74ddf8b5242d2e6dbbcf5f29cff96671f101915205b8b98817a"
+    },
+    {
+      "name": "flutter blacklist applied",
+      "group": "flutter",
+      "value": "blacklist_manager.is_file_blacklisted applied in find_dart_files",
+      "source": "constant_bin blacklist_manager @0x1023828ba, is_file_blacklisted @0x1023828cd, log @0x1023828f8; pseudocode ev_3165b70bbdbcb74ddf8b5242d2e6dbbcf5f29cff96671f101915205b8b98817a"
+    },
+    {
+      "name": "_allocate_chunks function",
+      "group": "steganography",
+      "value": "0x101c71154",
+      "source": "MAKE_FUNCTION @0x100c6c4dc disassembly ev_d2d619585ab2859716d1bbf347d3a7635148941b537b8289ce5858fad9a2505e (adrp/add x0=0x101c71154); pseudocode ev_c0a4ba0946fe44790ca5848b3f683c76397567cea81a9add163a485f0c798c99"
+    },
+    {
+      "name": "_allocate_chunks distribution",
+      "group": "steganography",
+      "value": "even round-robin: allocation[carrier_list[carrier_idx % len(carrier_list)]]",
+      "source": "docstring evenly-distribute @0x1023900c6; locals T9 @0x10239545b; pseudocode _BINARY_OPERATION_MOD_OBJECT_OBJECT_LONG in ev_c0a4ba0946fe44790ca5848b3f683c76397567cea81a9add163a485f0c798c99 (derived)"
+    },
+    {
+      "name": "implementation stack",
+      "group": "stack",
+      "value": "Swift 6 + SwiftUI + async/await + actors + @Observable (Observation), Combine imported where cancellables apply",
+      "source": "this build, per user request (app/Package.swift swiftLanguageModes .v6)"
+    },
+    {
+      "name": "codex direct exec transport",
+      "group": "local-agent",
+      "value": "codex exec --json --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -c approval_policy=\"never\" -C <cwd> -; explicit UTF-8 stdin; assistant messages separate from diagnostics; reject turn.failed",
+      "source": "user-requested rebuild extension; installed codex exec --help; official openai/codex exec/src/lib.rs; isolated DirectCLITests/RefactorStartTests 2026-12-11; no live model call"
+    },
+    {
+      "name": "codex why no API key needed",
+      "group": "local-agent",
+      "value": "codex uses ~/.codex/config.toml custom provider (base_url http://127.0.0.1:15721/v1, requires_openai_auth=false); login status Not logged in is expected and irrelevant",
+      "source": "local codex doctor 2026-12-09 (config loaded, custom provider reachable)"
+    },
+    {
+      "name": "claude direct exec fallback",
+      "group": "local-agent",
+      "value": "claude -p --output-format stream-json --verbose --dangerously-skip-permissions --permission-mode bypassPermissions; UTF-8 stdin; read successful result only; reject result.is_error",
+      "source": "rebuild extension; DirectCLI.runClaudeExec and isolated production-path tests 2026-12-11"
+    },
+    {
+      "name": "opencode acp smoke (Swift build)",
+      "group": "local-agent",
+      "value": "opencode acp initialize/session_new/session_prompt exchange replies 收到",
+      "source": "Swift test opencodeACPSmoke passed 2026-12-09 against local opencode 2.2.7 (ACPClient)"
+    },
+    {
+      "name": "_record_failure (refactor) function",
+      "group": "scan",
+      "value": "0x100c18dd4",
+      "source": "native_function_pseudocode ev_ef8ce8e96fb5a18b273d31b20c3a155a584fdf0753b3ee07521756a4459ad51b; incoming ref from _MAKE_FUNCTION @0x100c0ccdc ev_e08f5b8d3d50c297f0db7321c607b0c0dcef957e72b730ec16b439f7b18f8ac1"
+    },
+    {
+      "name": "_record_failure (flutter) function",
+      "group": "scan",
+      "value": "0x100b7cc10",
+      "source": "native_function_pseudocode ev_8f94c5a30754fc70a2c9f2a0ec840e2c31b0eda3fa7cc5352f63167d28b79c9e; incoming ref from _MAKE_FUNCTION @0x100b5cfe4 ev_205e20b0c9b4e43d9defe8b1efd517965a7a20e95a65e9ff935b4a118dfb5372"
+    },
+    {
+      "name": "RefactorTaskManager.__init__ function",
+      "group": "scan",
+      "value": "0x100c0d654",
+      "source": "native_function_pseudocode ev_1d93a6a00a2e02f151f5c2cc98339e494be6bb634866a17f00e3bc3e8d213b85"
+    },
+    {
+      "name": "FlutterRefactorTaskManager.__init__ function",
+      "group": "scan",
+      "value": "0x100b5d384",
+      "source": "native_function_pseudocode ev_db2f27906b29204eaecd0716117e4bcc0b818f337bd1e19f961a42124cfdd9d9"
+    },
+    {
+      "name": "consecutive failure auto-stop threshold",
+      "group": "scan",
+      "value": 15,
+      "unit": "files",
+      "source": "self.max_consecutive_failures: l\\x0f (15) in __init__ constants @0x10238af7f (refactor) and @0x102382740 (flutter), adjacent to a_max_consecutive_failures (strings ev_d18e833de2e81fa52fab0e3cbf85000bd14d74a9a279eb1dd1477485bb48f933); _record_failure pseudocode ev_ef8ce8e96fb5a18b273d31b20c3a155a584fdf0753b3ee07521756a4459ad51b and ev_8f94c5a30754fc70a2c9f2a0ec840e2c31b0eda3fa7cc5352f63167d28b79c9e (derived: sole non-singleton int in the __init__ assignment cluster)"
+    },
+    {
+      "name": "local agent catalog size (extension)",
+      "group": "agents",
+      "value": 14,
+      "unit": "candidates",
+      "source": "AgentDiscovery.catalog (this rebuild extension, not original); original providers were only cloud APIs"
+    },
+    {
+      "name": "agent discovery search (extension)",
+      "group": "agents",
+      "value": "PATH + well-known dirs + nvm/fnm/volta/mise glob dirs",
+      "source": "ProcessRunner.expandedDiscoveryDirectories; GUI launches have stripped PATH"
+    },
+    {
+      "name": "agent version probe (extension)",
+      "group": "agents",
+      "value": 5,
+      "unit": "seconds timeout, parallel",
+      "source": "AgentDiscovery.probeVersion timeoutSeconds=5; AppState.probeAgentVersions task group"
+    },
+    {
+      "name": "detected-only agents (extension)",
+      "group": "agents",
+      "value": false,
+      "estimated": true,
+      "source": "Amp/Copilot/Cursor/Devin/Kimi/Kilo listed as detected-only; ACP args unverified on this machine (no such binaries installed)"
+    },
+    {
+      "name": "default theme (original default_config)",
+      "group": "ui",
+      "value": "dark",
+      "source": "AppConfigManager default_config {\"theme\":\"dark\"} decoded from constant_bin (see MECHANICS.md); get_theme impl @0x1003de9a8 ev_f5e120421612c2c191da8404555385d28f32179f5c469fe44cf4f8bb82b3675b"
+    },
+    {
+      "name": "theme modules present in original",
+      "group": "ui",
+      "value": "[\"ui.themes.dark_theme\", \"ui.themes.light_theme\", \"ui.themes.theme_base\", \"ui.themes.theme_manager\"]",
+      "source": "native_strings_find theme ev_8ce86a29e5ca94f4bb1c51044a8f362719c62013bb4f87aeffe5d0ef9a6e266b (@0x101cf37ea dark_theme, @0x101cf37ff light_theme)"
+    },
+    {
+      "name": "theme modes offered (this build)",
+      "group": "ui",
+      "value": "[\"dark\", \"light\", \"system\"] default dark",
+      "source": "AppThemeMode in AppState.swift; system is this rebuild's addition, dark/light match original theme modules"
+    },
+    {
+      "name": "theme persistence key",
+      "group": "ui",
+      "value": "confution.themeMode",
+      "source": "UserDefaults key in AppState.setThemeMode (this build; original set_theme @0x1022f87b9 in constant_bin)"
+    },
+    {
+      "name": "light theme background",
+      "group": "ui",
+      "value": "#F4F5F7",
+      "unit": "hex",
+      "estimated": true,
+      "source": "estimated: original light_theme colours not decoded this turn; derived from dark palette hues (dark #0D1117 sampled from reference screenshots)"
+    },
+    {
+      "name": "light theme panel",
+      "group": "ui",
+      "value": "#FFFFFF",
+      "unit": "hex",
+      "estimated": true,
+      "source": "estimated: original light_theme colours not decoded this turn; derived from dark palette hues (dark #161B22 sampled from reference screenshots)"
+    },
+    {
+      "name": "light theme text",
+      "group": "ui",
+      "value": "#161B24",
+      "unit": "hex",
+      "estimated": true,
+      "source": "estimated: original light_theme colours not decoded this turn; derived from dark palette hues (dark #E8E9EF sampled from reference screenshots)"
+    },
+    {
+      "name": "accent blue (both themes)",
+      "group": "ui",
+      "value": "#1F6FEB",
+      "source": "Raw pixel sampling of reference/full-basic.png with NSBitmapImageRep.getPixel; sRGB accent"
+    },
+    {
+      "name": "screenshot theme option",
+      "group": "ui",
+      "value": "--theme dark|light|system (default dark, not persisted)",
+      "source": "main.swift --screenshot handling in this build"
+    },
+    {
+      "name": "screenshot frame count (rebuild requirement)",
+      "group": "ui",
+      "value": 120,
+      "unit": "frames",
+      "source": "User screenshot requirement; WindowSnapshot Combine timer redraws native NSWindow at 60Hz without activating"
+    },
+    {
+      "name": "dark workbench background",
+      "group": "ui",
+      "value": "#0D1117",
+      "source": "Raw pixels of reference/full-basic.png, measured with NSBitmapImageRep.getPixel"
+    },
+    {
+      "name": "explicit GGUF selection (extension)",
+      "group": "local-model",
+      "value": "Use readable explicit path; use first discovered file only when selection is blank; reject runtime nonzero exit",
+      "source": "LocalModels.resolveGGUFPath/runGGUF; isolated fixture tests"
+    },
+    {
+      "name": "subprocess cancellation (extension)",
+      "group": "local-model",
+      "value": "Dedicated process group; SIGTERM then SIGKILL after 0.5s if still active; cancellation never accepts output",
+      "source": "ManagedSubprocess.swift; isolated cancellation and wrapper fixtures"
+    },
+    {
+      "name": "subprocess termination grace (extension)",
+      "group": "local-model",
+      "value": 0.5,
+      "unit": "s",
+      "source": "ManagedSubprocess.Job.stop; isolated subprocess fixtures"
+    },
+    {
+      "name": "configuration persistence (extension)",
+      "group": "configuration",
+      "value": "Version 1 user settings and provider keys in local macOS keychain; screenshots and tests use memory storage",
+      "source": "ConfigurationStorage/WorkspaceConfiguration; isolated round-trip test"
+    },
+    {
+      "name": "custom code output (extension)",
+      "group": "files",
+      "value": "Preserve relative paths under selected output directory; back up existing destinations; retain failed candidates; reject resolved source paths outside root",
+      "source": "AppState.applyCandidates; isolated export and symlink boundary tests"
+    },
+    {
+      "name": "full refactor start location",
+      "group": "navigation",
+      "value": "全量混淆 → 执行控制 → 开始AI重构",
+      "source": "reference/execution.png; function 0x101697bcc (create_execution_control_tab), string 0x10244b968"
+    },
+    {
+      "name": "task configurations at once",
+      "group": "config selection",
+      "value": 1,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "editing changes active configuration",
+      "group": "config selection",
+      "value": false,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "disabled or incomplete configuration selectable",
+      "group": "config selection",
+      "value": false,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "delete active configuration falls back",
+      "group": "config selection",
+      "value": false,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "agent identity stored per configuration",
+      "group": "config selection",
+      "value": true,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "task routing snapshots before async execution",
+      "group": "config selection",
+      "value": true,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "configuration storage version",
+      "group": "persistence",
+      "value": 2,
+      "source": "User-requested interaction (2026-12-11); ExecutionSelection.swift, WorkspaceConfiguration.swift and AppState.startRefactor; intentional rebuild extension"
+    },
+    {
+      "name": "native direction hash",
+      "group": "refactor",
+      "value": "int(full MD5(path),16) % 5",
+      "source": "function 0x100ec76c8"
+    },
+    {
+      "name": "native naming domain hash",
+      "group": "refactor",
+      "value": "int(full SHA1(path),16) % 8",
+      "source": "function 0x100ec7f84"
+    },
+    {
+      "name": "prompt private method split threshold",
+      "group": "refactor",
+      "value": 8,
+      "source": "function 0x100ec9018"
+    },
+    {
+      "name": "prompt large private method split threshold",
+      "group": "refactor",
+      "value": 20,
+      "source": "function 0x100ec9018"
+    },
+    {
+      "name": "prompt method count multiplier minimum",
+      "group": "refactor",
+      "value": 2,
+      "source": "function 0x100ec9018"
+    },
+    {
+      "name": "prompt maximum effective method lines",
+      "group": "refactor",
+      "value": 10,
+      "source": "function 0x100ec9018"
+    },
+    {
+      "name": "prompt private method split counts",
+      "group": "refactor",
+      "value": ">8 lines:2..4; >20 lines:4..8",
+      "source": "function 0x100ec9018"
+    },
+    {
+      "name": "dart private naming prefix letters",
+      "group": "flutter",
+      "value": "2..3",
+      "source": "function 0x100ea65c4"
+    },
+    {
+      "name": "comment removal quoted strings",
+      "group": "refactor",
+      "value": true,
+      "source": "functions 0x100e52d48, 0x100e53fd0; PROCESSOR-EVIDENCE.md"
+    },
+    {
+      "name": "sensitive URL schemes",
+      "group": "refactor",
+      "value": "https http ftp ftps goto app deeplink universal file data blob tel mailto sms itms itms-apps itms-appss market intent; requires ://",
+      "source": "function 0x100e7e7a4"
+    },
+    {
+      "name": "sensitive URL anchors",
+      "group": "refactor",
+      "value": "rightmost first: «U1», reuse by original base URL; format suffix stays outside anchor",
+      "source": "functions 0x100e7e7a4, 0x100e85d18, 0x100e86aec"
+    },
+    {
+      "name": "token vocabulary",
+      "group": "tokenizer",
+      "value": "o200k_base",
+      "source": "function 0x101ba02bc"
+    },
+    {
+      "name": "token vocabulary SHA256",
+      "group": "tokenizer",
+      "value": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+      "source": "official o200k_base.tiktoken; CREDITS.md"
+    },
+    {
+      "name": "token fallback",
+      "group": "tokenizer",
+      "value": "Unicode scalar count // 4",
+      "source": "function 0x101ba15e4"
+    },
+    {
+      "name": "whole file threshold comparison",
+      "group": "refactor",
+      "value": "token count < input limit",
+      "source": "function 0x100c2d4ac"
+    },
+    {
+      "name": "declaration chunk merging",
+      "group": "refactor",
+      "value": "Swift SourceKitten UTF8 ranges; Dart class/mixin/extension; OC complete methods; preserve outside bytes; reject oversized declaration",
+      "source": "looked at functions 0x100c2d4ac and Dart 0x100dd5bac; exact parser unverified",
+      "estimated": true
+    },
+    {
+      "name": "fragment signature preservation",
+      "group": "refactor",
+      "value": true,
+      "source": "conservative rebuild extension after original parser investigation",
+      "estimated": true
+    },
+    {
+      "name": "project discovery",
+      "group": "compilation",
+      "value": "first top-level xcworkspace, else first xcodeproj",
+      "source": "function 0x100e5d9c8"
+    },
+    {
+      "name": "project scheme list timeout",
+      "group": "compilation",
+      "value": 30,
+      "source": "function 0x100e5d9c8"
+    },
+    {
+      "name": "project build timeout",
+      "group": "compilation",
+      "value": 3000,
+      "source": "function 0x100e67b8c"
+    },
+    {
+      "name": "project build SDK and destination",
+      "group": "compilation",
+      "value": "-sdk iphonesimulator -destination generic/platform=iOS",
+      "source": "function 0x100e5d9c8; original constants retain this mismatch"
+    },
+    {
+      "name": "no project build result",
+      "group": "compilation",
+      "value": "skip with true, explicitly unverified",
+      "source": "function 0x100e67b8c; ARM trace ev_cf0d1787c091cef4dfabe1ebbb11af2c982ce4dfec9c4f14fcd282876eab8879"
+    },
+    {
+      "name": "dart analyzer timeout",
+      "group": "compilation",
+      "value": 60,
+      "source": "function 0x100b7b800"
+    },
+    {
+      "name": "dart code response priority",
+      "group": "flutter",
+      "value": "dart fence, generic fence, raw starting import or class; otherwise reject",
+      "source": "function 0x100b783e0"
+    },
+    {
+      "name": "swift naming strategies",
+      "group": "swift",
+      "value": "ios_standard ios_descriptive professional mvvm_style creative mixed simple",
+      "source": "functions 0x100c98df0..0x100ca3c44; RENAME-EVIDENCE.md"
+    },
+    {
+      "name": "swift mixed strategy weights",
+      "group": "swift",
+      "value": "standard35 mvvm25 descriptive15 professional15 simple7 creative3",
+      "source": "function 0x100c9f7c4"
+    },
+    {
+      "name": "swift descriptive adjective probability",
+      "group": "swift",
+      "value": 0.5,
+      "source": "function 0x100c9b1cc strict less-than"
+    },
+    {
+      "name": "swift descriptive suffix probability",
+      "group": "swift",
+      "value": 0.7,
+      "source": "function 0x100c9b1cc strict less-than"
+    },
+    {
+      "name": "swift professional noun probability",
+      "group": "swift",
+      "value": 0.5,
+      "source": "function 0x100c9c2f4 strict less-than"
+    },
+    {
+      "name": "swift MVVM suffixes",
+      "group": "swift",
+      "value": "ViewModel View Model UseCase Repository Coordinator",
+      "source": "function 0x100c9d31c and shipped strategy config"
+    },
+    {
+      "name": "swift random fallback",
+      "group": "swift",
+      "value": "uppercase ASCII + 8 ascii_letters, prefix concatenated unchanged",
+      "source": "function 0x100ca3c44"
+    },
+    {
+      "name": "swift mixed MVVM missing-argument fallback",
+      "group": "swift",
+      "value": "tickets36..60 use ASCII fallback; derived from required parameter and no-argument bound call",
+      "source": "function 0x100c9f7c4 call0x100ca05c4, MAKE_FUNCTION0x100c8ab68; not reference runtime tested"
+    },
+    {
+      "name": "swift system type predicate",
+      "group": "swift",
+      "value": "exact system names OR prefix>2 OR prefix<=2 with uppercase remainder and system type word",
+      "source": "function 0x100cab610"
+    },
+    {
+      "name": "swift replacement skips imports",
+      "group": "swift",
+      "value": true,
+      "source": "function 0x100cb6550"
+    },
+    {
+      "name": "pod source path destination",
+      "group": "pod",
+      "value": "replace old-name path fragments, else sibling newName; installed Pods/old moved separately",
+      "source": "function 0x100bff014 and rename_local_pod_source; POD-EVIDENCE.md"
+    },
+    {
+      "name": "pod directory rename predicate",
+      "group": "pod",
+      "value": "exact old name",
+      "source": "instruction 0x100bf391c"
+    },
+    {
+      "name": "pod source file rename predicate",
+      "group": "pod",
+      "value": "basename contains old name; c hpp h pch swift mm cpp m",
+      "source": "instruction 0x100bf65d0; POD-EVIDENCE.md"
+    },
+    {
+      "name": "pod binding replacement",
+      "group": "pod",
+      "value": "MDPBindSwiftService / MDPBindGoto third argument only",
+      "source": "POD-EVIDENCE.md native binding macro constants"
+    },
+    {
+      "name": "pod backup excluded from processing",
+      "group": "files",
+      "value": ".confution-backups",
+      "source": "rebuild transaction extension; isolated scan tests"
+    },
+    {
+      "name": "unique name random retry limit",
+      "group": "swift",
+      "value": 32,
+      "source": "rebuild safety extension; deterministic exhausted-pool regression"
+    },
+    {
+      "name": "inherited Swift exposure protection",
+      "group": "refactor",
+      "value": "public extension / objcMembers direct nonprivate members protected",
+      "source": "conservative lexical protection; not proven original parser equivalence",
+      "estimated": true
+    },
+    {
+      "name": "file processing scheduling",
+      "group": "refactor",
+      "value": "selected HTTP API: bounded concurrent files, clamp1...30; chunks sequential; interactive agents and standalone GGUF serial; validation source swaps serialized",
+      "source": "_create_session 0x10049f44c clamp and prior get_concurrent_status file-level evidence; bounded Swift scheduler is rebuilt, exact original scheduling unverified",
+      "estimated": true
+    },
+    {
+      "name": "local agent candidate staging",
+      "group": "local-agent",
+      "value": "Codex/Claude/ACP return complete fenced source without editing tools; Aider edits staged copy; require changed source; merge/restore/validate -> candidate; explicit failed turn rejects partial result; Full access remains enabled",
+      "source": "user-requested rebuild extension; AgentWorkspace.candidate; RefactorStartTests across all four transports 2026-12-11"
+    },
+    {
+      "name": "native scanner extension matching",
+      "group": "scan",
+      "value": "case-sensitive .m/.mm/.swift; no header for AI scan",
+      "source": "function 0x100c1c168 endswith tuple; exact-case scanner regression"
+    },
+    {
+      "name": "concurrent failure accounting",
+      "group": "refactor",
+      "value": "completion-order; success resets; warn5 stop15; cancel outstanding and stop queue",
+      "source": "failure thresholds 0x100c18dd4/0x100c0d654; completion ordering is rebuild behavior"
+    },
+    {
+      "name": "cancelled run cleanup",
+      "group": "refactor",
+      "value": "keep Start disabled until structured tasks and source restoration finish; discard late results",
+      "source": "rebuild lifecycle protection; cancellation fixture"
+    },
+    {
+      "name": "API rate reservation",
+      "group": "refactor",
+      "value": "recheck actor-owned rolling60s history after every wait; cancelled wait does not reserve slot",
+      "source": "0x1004a7ae0 rolling window; reentrancy fix for Swift actor"
+    },
+    {
+      "name": "Swift vocabulary files",
+      "group": "Swift naming",
+      "value": "ios_suffixes.txt,business_domains.txt,nouns.txt,verbs.txt,adjectives.txt,tech_terms.txt,animals.txt,colors.txt",
+      "source": "_init_default_word_lists 0x100c90288; _load_word_lists 0x100c92908; constants 0x102395b47/0x102395ec1"
+    },
+    {
+      "name": "Swift vocabulary line handling",
+      "group": "Swift naming",
+      "value": "strip each line; discard empty lines; preserve case, order and duplicates",
+      "source": "_load_word_lists 0x100c92908; readlines 0x100c93158; strip 0x100c93624/0x100c93730; LIST_APPEND1 0x100c93764"
+    },
+    {
+      "name": "Swift missing vocabulary files",
+      "group": "Swift naming",
+      "value": "create recovered defaults only for missing files; retain existing files",
+      "source": "_init_default_word_lists 0x100c90288; existence/open branch 0x100c90c98..0x100c90da8"
+    },
+    {
+      "name": "new configuration provider order",
+      "group": "agent-settings extension",
+      "value": "本机智能体, OpenAI 兼容（自定义）",
+      "source": "AppState.apiConfigs; user request 2026-12-11"
+    },
+    {
+      "name": "codex full access arguments",
+      "group": "agent-settings extension",
+      "value": "--dangerously-bypass-approvals-and-sandbox -c approval_policy=\"never\"",
+      "source": "local codex exec --help; DirectCLI actual invocation fixture"
+    },
+    {
+      "name": "claude full access arguments",
+      "group": "agent-settings extension",
+      "value": "--dangerously-skip-permissions --permission-mode bypassPermissions",
+      "source": "local claude --help; DirectCLI actual invocation fixture"
+    },
+    {
+      "name": "agent model effort snapshot",
+      "group": "agent-settings extension",
+      "value": true,
+      "source": "AppState executionTarget/startRefactor; startUsesSnapshotModelEffortAndFullAccessFlags"
+    },
+    {
+      "name": "acp metadata filesystem access",
+      "group": "agent-settings extension",
+      "value": false,
+      "source": "ACPClient filesystemAccess:false; metadataSessionRefusesFilesystemAndDoesNotAdvertiseIt"
+    },
+    {
+      "name": "acp metadata deadline seconds",
+      "group": "agent-settings extension",
+      "value": 15,
+      "source": "ModelSettingsState.queryAgentOptions deadline"
+    },
+    {
+      "name": "settings horizontal layout minimum width",
+      "group": "agent-settings extension",
+      "value": 680,
+      "source": "SettingsViews ModelSettingsView geometry threshold"
+    },
+    {
+      "name": "model management location",
+      "group": "agent-settings extension",
+      "value": "设置 > 模型与智能体",
+      "source": "User request 2026-12-11; SettingsViews.swift, FullTab, openModelSettings"
+    },
+    {
+      "name": "aider prompt transport",
+      "group": "local-agent",
+      "value": "--message-file <temporary UTF-8 request>; --no-auto-commits --yes-always; remove request on completion",
+      "source": "official aider/args.py; DirectCLITests large prompt + cleanup 2026-12-11"
+    },
+    {
+      "name": "ACP completion requirement",
+      "group": "local-agent",
+      "value": "session/prompt stopReason must be end_turn; collect only agent_message_chunk as source; thought/tool diagnostics never become source",
+      "source": "ACP extension; ACPClient.runPrompt; RefactorStartTests 2026-12-11"
+    },
+    {
+      "name": "subprocess descriptor isolation",
+      "group": "local-agent",
+      "value": "POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT; explicitly duplicate only own stdin/stdout/stderr",
+      "source": "rebuild extension; ManagedSubprocess; simultaneous 228000-byte stdin tests red without CLOEXEC_DEFAULT and green with it 2026-12-11"
+    },
+    {
+      "name": "failure list refresh preserves results and selection",
+      "group": "failure management extension",
+      "value": true,
+      "source": "user request 2026-12-12; AppState/FailedFilesPanel/RulesHandbookView; isolated production-path tests; not an original-program algorithm"
+    },
+    {
+      "name": "failure retry scope",
+      "group": "failure management extension",
+      "value": "all failed paths or selected intersection; original root and language; current provider and blacklist; ignore skip and incremental choices",
+      "source": "user request 2026-12-12; AppState/FailedFilesPanel/RulesHandbookView; isolated production-path tests; not an original-program algorithm"
+    },
+    {
+      "name": "failure retry removal rule",
+      "group": "failure management extension",
+      "value": "remove only after successful validated candidate; preserve failure/cancel/missing/filtered/unprocessed entries and prior candidates",
+      "source": "user request 2026-12-12; AppState/FailedFilesPanel/RulesHandbookView; isolated production-path tests; not an original-program algorithm"
+    },
+    {
+      "name": "failure list explicit clear",
+      "group": "failure management extension",
+      "value": "user confirmation; prohibited while running; removes only records and selection",
+      "source": "user request 2026-12-12; AppState/FailedFilesPanel/RulesHandbookView; isolated production-path tests; not an original-program algorithm"
+    },
+    {
+      "name": "original strategy handbook",
+      "group": "failure management extension",
+      "value": "bundled Chinese Markdown; Help reader/share; recovered/derived/unknown/extension separated",
+      "source": "user request 2026-12-12; AppState/FailedFilesPanel/RulesHandbookView; isolated production-path tests; not an original-program algorithm"
+    },
+    {
+      "name": "execution output retained bytes",
+      "group": "execution review extension",
+      "value": 262144,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "bytes"
+    },
+    {
+      "name": "global log retained entries",
+      "group": "execution review extension",
+      "value": 1000,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "entries"
+    },
+    {
+      "name": "global single log retained bytes",
+      "group": "execution review extension",
+      "value": 8192,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "bytes"
+    },
+    {
+      "name": "agent diagnostic display interval",
+      "group": "execution review extension",
+      "value": 100,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "ms"
+    },
+    {
+      "name": "execution log viewport height",
+      "group": "execution review extension",
+      "value": 150,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "points"
+    },
+    {
+      "name": "candidate preview maximum source bytes",
+      "group": "execution review extension",
+      "value": 8388608,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "bytes per original or candidate"
+    },
+    {
+      "name": "candidate preview maximum lines",
+      "group": "execution review extension",
+      "value": 50000,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "lines per original or candidate"
+    },
+    {
+      "name": "candidate selected original budget",
+      "group": "execution review extension",
+      "value": 33554432,
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm",
+      "unit": "bytes"
+    },
+    {
+      "name": "candidate application gate",
+      "group": "execution review extension",
+      "value": "review exact original/candidate snapshot; honor full-build switch and optional missing-project strict gate; restore staged originals when building; recheck source before backup/write; retain failures",
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm"
+    },
+    {
+      "name": "required project build default",
+      "group": "execution review extension",
+      "value": false,
+      "source": "CompilationProcessor discovery 0x100e5d9c8 / missing build_command returns True at 0x100e67b8c; PROCESSOR-EVIDENCE.md; derived static rule, no original runtime comparison"
+    },
+    {
+      "name": "project build discovery",
+      "group": "execution review extension",
+      "value": "nearest ancestor or nested workspace/project/Package.swift within repository/shared-directory boundary; explicit target for ambiguity; custom command allowed",
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm"
+    },
+    {
+      "name": "Xcode validation destination",
+      "group": "execution review extension",
+      "value": "explicit destination or detected supported platform; build with CODE_SIGNING_ALLOWED=NO; no fixed incompatible sdk/destination pair",
+      "source": "User request 2026-12-12; execution review extension; CandidateDiff/ExecutionLogView/AppState/ProjectCompilation; isolated tests, not original algorithm"
+    },
+    {
+      "name": "code switch source extensions",
+      "group": "code switch",
+      "value": ".m/.mm/.swift",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch original sidecars",
+      "group": "code switch",
+      "value": "full source path + .bak / .tmp",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch forward",
+      "group": "code switch",
+      "value": "source -> .tmp; .bak -> source",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch reverse",
+      "group": "code switch",
+      "value": "source -> .bak; .tmp -> source",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch automatic direction",
+      "group": "code switch",
+      "value": "backup only: forward; temporary only: reverse",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch default ignores",
+      "group": "code switch",
+      "value": ".git,.svn,__pycache__,*.xcworkspace,*.xcodeproj,Pods,build,DerivedData,.dart_tool,.pub,.pub-cache",
+      "source": "CodeSwitchWorker.process_files 0x101978b34 ARM and constant_bin 0x10247c721; CODE-SWITCH-EVIDENCE.md; derived, no original runtime comparison"
+    },
+    {
+      "name": "code switch native backup compatibility",
+      "group": "execution review extension",
+      "value": "prefer .confution-bak/.confution-tmp when present; preserve remaining unowned/modified legacy history; otherwise use legacy chain; reject ambiguous active chain/mutated/symlink versions; refresh if native chain appears after legacy scan; rollback interrupted rename; successful application separately cleans verified app-owned failure history",
+      "source": "User request 2026-12-12; CodeSwitchService/CodeSwitchPanel/AppState; RETRY-SWITCH-FIX.md; isolated retry/apply/switch tests, not original algorithm"
+    },
+    {
+      "name": "full build validation switch default",
+      "group": "build validation toggle",
+      "value": true,
+      "source": "CompilationProcessor discovery 0x100e5d9c8 / missing build_command returns True at 0x100e67b8c; PROCESSOR-EVIDENCE.md; derived static rule, no original runtime comparison"
+    },
+    {
+      "name": "disabled full build validation",
+      "group": "build validation toggle",
+      "value": "skip project discovery, custom command and full build before staging; native source accepted as unverified without standalone syntax gate; retain response delivery/nonempty, snapshot and backup checks; Dart analysis unchanged",
+      "source": "User request 2026-12-12; BuildValidationSettings / ProjectCompilation / RefactorValidation; rebuild extension"
+    },
+    {
+      "name": "legacy build validation settings migration",
+      "group": "build validation toggle",
+      "value": "version5: absent full-build switch migrates to enabled and missing-project strict disabled; retain project parameters; persist subsequent explicit choices",
+      "source": "User request 2026-12-12; WorkspaceConfiguration / BuildValidationSettings; rebuild extension"
+    },
+    {
+      "name": "failed refactoring backup suffix",
+      "group": "build failure policy",
+      "value": ".bak appended to complete source path",
+      "source": "_validate_and_write 0x100c30824; constant_bin offset0x22e43db; existing Ghidra artifact ev_e7e0ed9cb9cec0d9eb00fa555c3a21e0fa464f54a695fc9922384712ed7e5d9a; derived static rule"
+    },
+    {
+      "name": "actual compilation failure handling",
+      "group": "build failure policy",
+      "value": "restore original, retain refactored backup, record failure, continue other files subject to consecutive-failure stop; manual repair and retry",
+      "source": "_validate_and_write 0x100c30824 / process_single_file 0x100c26944; failure return ev_06a7651a4261c29e154733e2ef1857da33f6af466c219c89598ec45394657edf; backup message offset0x22e4482; derived, no original runtime comparison"
+    },
+    {
+      "name": "retained failure review and backup protection",
+      "group": "execution review extension",
+      "value": "separate from accepted candidates; read-only diff; preserve existing backups with unique names; clear releases session memory only; retry removes retained session result; successful application cleans same-source app-owned unchanged failure backups using persistent SHA-256 receipts",
+      "source": "User request 2026-12-12; FailedRefactorResult/AppState/FailedFilesPanel/CandidateReviewView; isolated regression tests; rebuild extension"
+    },
+    {
+      "name": "native output validation gate",
+      "group": "build failure policy",
+      "value": "enabled compilation: real build result; disabled processor or missing command: accept as unverified; no independent swiftc parse or approximate delimiter rejection",
+      "source": "_validate_and_write 0x100c30824 existing Ghidra processor branch ev_a6f8a88ee26b11af9b05b44c6ca56a8b4229164f1d05b8dc60cad8deb0551455; compiler0x100e67b8c; derived, no original runtime comparison"
+    },
+    {
+      "name": "code preview scrolling",
+      "group": "execution review extension",
+      "value": "unwrapped TextKit document with both scrollbars; measure offscreen lines; old/new gutters for diff and correct per-source line numbers; includes failed result preview",
+      "source": "User request2026-12-12; CandidateCodeView/CandidateReviewView; native offscreen regression of document extent and visible ending glyph; rebuild extension"
+    },
+    {
+      "name": "successful application failure history cleanup",
+      "group": "execution",
+      "value": "after successful candidate write remove only same-source app-owned failed backups with matching SHA-256 receipts; preserve modified, unowned, symlinked, other-source and code-switch backups; cleanup errors warn without rejecting application",
+      "source": "user request 2026-12-12; FailedRefactorResult.removeHistory / AppState.writeCandidates; rebuild extension"
+    }
+  ]
+}

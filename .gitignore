@@ -17,3 +17,54 @@ xcuserdata/
 *.safetensors
 .env
 .env.*
+!.env.example
+
+# Craft Anything local evidence and workflow state
+/attachments/
+/capture/
+/checks/
+/pinned/
+*.cany
+*.cany-*
+*.log
+/app/shots/
+/app/1/
+
+# Build products and editor state
+target/
+build/
+DerivedData/
+*.app/
+*.dmg
+*.dmg.sha256
+*.pkg
+*.dSYM/
+*.xcarchive/
+.idea/
+.vscode/
+.codex/
+.agents/
+*.swp
+
+# Models, credentials and signing material
+*.mlx
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.pem
+*.p12
+*.p8
+*.keychain-db
+*.mobileprovision
+credentials.json
+secrets.json
+
+# User project recovery files
+*.bak
+*.tmp
+*.confution-bak
+*.confution-tmp
+*.failed-*.bak
+*.confution-failure.json
+.confution-backups/
