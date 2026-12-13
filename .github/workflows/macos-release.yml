@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    runs-on: macos-15
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -27,12 +27,26 @@ jobs:
         working-directory: app
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Select latest stable Xcode and Swift
+        uses: maxim-lobanov/setup-xcode@v1.7
+        with:
+          xcode-version: latest-stable
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          check-latest: true
       - name: Check toolchain and run host tests
         run: |
+          node --version
+          xcode-select --print-path
+          xcodebuild -version
+          xcrun --find swift
           swift --version
+          xcrun --sdk macosx --show-sdk-version
           swift test --cache-path "$PWD/.build/swift-cache" --disable-sandbox
       - name: Build and verify architecture-specific DMG
         env:
@@ -44,7 +58,7 @@ jobs:
           if [[ "$IS_TAG" == true ]]; then version="${RELEASE_TAG#v}"; fi
           bash scripts/build-dmg.sh "$RELEASE_ARCH" "$version"
       - name: Keep DMGs and checksums
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
           path: |
@@ -61,11 +75,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: macos-*
           merge-multiple: true
           path: assets
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          check-latest: true
       - name: Publish both DMGs and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,6 +93,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          node --version
+          gh --version
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
               --notes 'macOS 15+ · ARM64 / x86_64. Ad-hoc signed; not notarized. See README for installation and build instructions.'

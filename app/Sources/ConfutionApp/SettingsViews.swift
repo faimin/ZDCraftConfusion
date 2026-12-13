@@ -162,7 +162,11 @@ private struct ConfigurationEditor: View {
         Form {
             SwiftUI.Section {
                 TextField("配置名称", text: $config.name)
-                Picker("服务类型", selection: Binding(get: { config.provider }, set: changeProvider)) {
+                // Swift 6.1.2 can crash in IRGen when an actor-isolated method
+                // reference is converted to Binding's generic setter closure.
+                Picker("服务类型", selection: Binding(get: { config.provider }, set: { provider in
+                    changeProvider(provider)
+                })) {
                     ForEach(ConfutionConstants.allProviders, id: \.self) { Text($0).tag($0) }
                 }
                 Toggle("启用此配置", isOn: $config.enabled)
