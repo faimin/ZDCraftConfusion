@@ -40,6 +40,10 @@ struct ConfutionApp: App {
                let tab = FullTab(rawValue: tabRaw) {
                 state.fullTab = tab
             }
+            if let tabRaw = Self.optionValue("--settings-tab", in: args),
+               let tab = SettingsTab(rawValue: tabRaw) {
+                state.settingsTab = tab
+            }
             // `--theme dark|light|system`: defaults to dark (the original's
             // theme) so the plain screenshot still matches the reference
             // pictures; never persisted, so a check cannot overwrite the

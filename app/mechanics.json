@@ -165,20 +165,20 @@
     {
       "name": "api providers",
       "group": "ai",
-      "value": "[\"Google Gemini\", \"Doubao\", \"OpenAI\", \"Other\"]",
-      "source": "APIConfigDialog provider_combo L4"
+      "value": "[\"Google Gemini\", \"OpenAI 兼容\", \"OpenAI\", \"Other\"]",
+      "source": "APIConfigDialog provider_combo L4; service-specific name generalized on user request, historical endpoint retained as evidence only"
     },
     {
       "name": "api dialog default config",
       "group": "ai",
-      "value": "{\"name\": \"\", \"provider\": \"Doubao\", \"api_key\": \"\", \"api_url\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"model\": \"\", \"multimodal\": false, \"max_input_tokens\": 30000, \"max_output_tokens\": 32000, \"enabled\": true, \"weight\": 1, \"concurrent_limit\": 1, \"rate_limit\": 1, \"timeout\": 300}",
-      "source": "D13 default dict in api_config_dialog constants (LEB decoded)"
+      "value": "{\"name\": \"\", \"provider\": \"OpenAI 兼容\", \"api_key\": \"\", \"api_url\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"model\": \"\", \"multimodal\": false, \"max_input_tokens\": 30000, \"max_output_tokens\": 32000, \"enabled\": true, \"weight\": 1, \"concurrent_limit\": 1, \"rate_limit\": 1, \"timeout\": 300}",
+      "source": "D13 default dict in api_config_dialog constants (LEB decoded); service-specific name generalized on user request, historical endpoint retained as evidence only"
     },
     {
       "name": "provider default urls",
       "group": "ai",
-      "value": "{\"Doubao\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"OpenAI\": \"https://api.openai.com/v1/chat/completions\", \"Google Gemini\": \"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent\"}",
-      "source": "on_provider_changed constants"
+      "value": "{\"OpenAI 兼容\": \"https://ark.cn-beijing.volces.com/api/v3/chat/completions\", \"OpenAI\": \"https://api.openai.com/v1/chat/completions\", \"Google Gemini\": \"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent\"}",
+      "source": "on_provider_changed constants; service-specific name generalized on user request, historical endpoint retained as evidence only"
     },
     {
       "name": "max_input_tokens spinbox range",
@@ -1391,6 +1391,24 @@
       "group": "execution",
       "value": "after successful candidate write remove only same-source app-owned failed backups with matching SHA-256 receipts; preserve modified, unowned, symlinked, other-source and code-switch backups; cleanup errors warn without rejecting application",
       "source": "user request 2026-12-12; FailedRefactorResult.removeHistory / AppState.writeCandidates; rebuild extension"
+    },
+    {
+      "name": "local agent file concurrency",
+      "group": "extension",
+      "value": "clamp(config.concurrentLimit, 1, 30); default 1; independent workspace/process/session per file block",
+      "source": "User request 2026-12-13; AppState.runPerFileRefactor and generateUsingLocalAgent"
+    },
+    {
+      "name": "agent approval queue",
+      "group": "extension",
+      "value": "FIFO; request IDs; allow once or deny; cancel and end session deny outstanding; default automatic full access",
+      "source": "User request 2026-12-13; AgentPermissions.swift and AgentPermissionReview.swift"
+    },
+    {
+      "name": "agent permission configuration version",
+      "group": "extension",
+      "value": 6,
+      "source": "WorkspaceConfiguration; versions 1..5 retain prior automatic full-access migration; v6 persists choice"
     }
   ]
 }

@@ -57,7 +57,7 @@ struct WorkspaceConfiguration: Codable {
 
     @MainActor
     init(state: AppState) {
-        version = 5
+        version = 6
         projectPath = state.projectPath
         resumeProgress = state.resumeProgress
         skipFiles = state.skipFiles
@@ -123,7 +123,7 @@ struct WorkspaceConfiguration: Codable {
         if let buildSettings { state.buildSettings = buildSettings }
         state.candidateOutputUseMainDirectory = candidateOutputUseMainDirectory ?? true
         state.candidateOutputDirectory = candidateOutputDirectory ?? ""
-        state.apiConfigs = apiConfigs
+        state.apiConfigs = apiConfigs.map { $0.migratingLegacyProvider() }
         state.selectedConfigID = selectedConfigID
         state.activeConfigID = version == 1 ? selectedConfigID : activeConfigID
         if version == 1 {
@@ -135,7 +135,8 @@ struct WorkspaceConfiguration: Codable {
             }
         }
         state.selectedAgentName = selectedAgentName
-        state.permissionPolicy = "自动允许"
+        state.permissionPolicy = version >= 6 && ConfutionConstants.permissionPolicies.contains(permissionPolicy)
+            ? permissionPolicy : "自动允许"
         state.customAgentCommand = customAgentCommand
         state.llamaCLIPath = llamaCLIPath
         state.gitBaseCommit = gitBaseCommit

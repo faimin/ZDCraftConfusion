@@ -7,6 +7,7 @@ struct RefactorTarget {
     let command: String
     let llamaCLI: String
     let ggufFiles: [String]
+    var permissionPolicy: String = "自动允许"
 }
 
 @MainActor
@@ -94,6 +95,6 @@ extension AppState {
             config: config,
             agent: config.isLocalAgentProvider ? agents.first { $0.name == config.agentName } : nil,
             command: (config.agentCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-            llamaCLI: llamaCLIPath, ggufFiles: ggufFiles)
+            llamaCLI: llamaCLIPath, ggufFiles: ggufFiles, permissionPolicy: permissionPolicy)
     }
 }

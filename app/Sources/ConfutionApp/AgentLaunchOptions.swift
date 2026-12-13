@@ -28,8 +28,9 @@ enum AgentLaunchOptions {
         String(data: try! JSONEncoder().encode(value), encoding: .utf8)!
     }
 
-    static func acpArguments(agent: DetectedAgent) -> [String] {
+    static func acpArguments(agent: DetectedAgent, fullAccess: Bool = true) -> [String] {
         var arguments = agent.acpArguments
+        guard fullAccess else { return arguments }
         switch agent.name {
         case "Gemini CLI", "Qwen Code": arguments += ["--approval-mode", "yolo"]
         case "Crush": arguments += ["--yolo"]
@@ -38,8 +39,9 @@ enum AgentLaunchOptions {
         return arguments
     }
 
-    static func environment(agentName: String) -> [String: String] {
+    static func environment(agentName: String, fullAccess: Bool = true) -> [String: String] {
         var env = ProcessRunner.augmentedEnvironment()
+        guard fullAccess else { return env }
         if agentName == "Goose" { env["GOOSE_MODE"] = "auto" }
         if agentName == "OpenCode" { env["OPENCODE_PERMISSION"] = #"{"*":"allow"}"# }
         return env
@@ -89,12 +91,29 @@ enum AgentLaunchOptions {
         }
     }
 
-    static func permissionOption(in value: JSONValue) -> String? {
+    static func permissionOption(in value: JSONValue, fullAccess: Bool = true) -> String? {
         guard case .array(let options) = value else { return nil }
-        for kind in ["allow_always", "allow_once"] {
+        for kind in fullAccess ? ["allow_always", "allow_once"] : ["allow_once"] {
             if let option = options.first(where: { $0["kind"].stringValue == kind }),
                let id = option["optionId"].stringValue { return id }
         }
         return nil
+    }
+
+    static func permissionDetail(_ tool: JSONValue) -> String {
+        var parts: [String] = []
+        if let kind = tool["kind"].stringValue { parts.append("类型：\(kind)") }
+        if case .array(let locations) = tool["locations"] {
+            parts += locations.compactMap { $0["path"].stringValue }
+        }
+        if case .array(let contents) = tool["content"] {
+            parts += contents.compactMap {
+                $0["content"]["text"].stringValue ?? $0["path"].stringValue
+            }
+        }
+        if tool["rawInput"] != .null {
+            parts.append(String(decoding: tool["rawInput"].serialized(), as: UTF8.self))
+        }
+        return parts.joined(separator: "\n")
     }
 }

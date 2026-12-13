@@ -6,7 +6,7 @@ import Testing
 @MainActor
 @Test func incompleteAndDisabledConfigurationsDoNotStart() {
     for config in [
-        APIConfig(name: "未配置豆包", provider: "Doubao", model: ""),
+        APIConfig(name: "未配置OpenAI 兼容", provider: "OpenAI 兼容", model: ""),
         APIConfig(name: "已停用", provider: "OpenAI", apiKey: "fixture", model: "fixture", enabled: false)
     ] {
         let state = AppState(detectAgents: false)
@@ -24,7 +24,7 @@ import Testing
 @MainActor
 @Test func editingAnotherProviderDoesNotChangeExecutionTarget() throws {
     let state = AppState(detectAgents: false)
-    let cloud = APIConfig(name: "豆包", provider: "Doubao")
+    let cloud = APIConfig(name: "OpenAI 兼容", provider: "OpenAI 兼容")
     let local = APIConfig(name: "本机助手", provider: "本机智能体", agentName: "Codex")
     state.agents = [DetectedAgent(name: "Codex", cliPath: "/fixture/codex", adapterPath: nil, acpArguments: [], execKind: "codex")]
     state.apiConfigs = [cloud, local]
@@ -44,7 +44,7 @@ import Testing
     let state = AppState(detectAgents: false)
     let codex = DetectedAgent(name: "Codex", cliPath: "/fixture/codex", adapterPath: nil, acpArguments: [], execKind: "codex")
     let claude = DetectedAgent(name: "Claude Code", cliPath: "/fixture/claude", adapterPath: nil, acpArguments: [], execKind: "claude")
-    let cloud = APIConfig(name: "豆包", provider: "Doubao")
+    let cloud = APIConfig(name: "OpenAI 兼容", provider: "OpenAI 兼容")
     state.apiConfigs = [cloud]
     state.selectedConfigID = cloud.id
     state.agents = [codex, claude]
@@ -103,7 +103,7 @@ import Testing
 @Test func legacyConfigurationMigratesAgentAndKeepsExplicitTarget() throws {
     let source = AppState(detectAgents: false)
     let local = APIConfig(name: "旧本机配置", provider: "本机智能体")
-    source.apiConfigs = [APIConfig(name: "豆包"), local]
+    source.apiConfigs = [APIConfig(name: "OpenAI 兼容"), local]
     source.selectedConfigID = local.id
     source.selectedAgentName = "Codex"
     source.customAgentCommand = "/bin/cat"

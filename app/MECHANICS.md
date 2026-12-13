@@ -27,7 +27,7 @@ PROCESSOR-EVIDENCE.md、RENAME-EVIDENCE.md、POD-EVIDENCE.md 为准，不将推�
 | Pod事务保护 | 预检所有依赖名称/重叠/碰撞；全备份后修改，失败回滚；扫描排除.confution-backups | 本构建安全扩展；隔离样例验证，未运行真实项目pod install |
 | 命名池耗尽 | 32次随机碰撞后，以生成名称加最小空闲正整数后缀，避免无限循环 | 本构建安全扩展；非原版常量 |
 
-已知边界：HTTP模型按所选配置以1...30个文件并发，单文件代码块串行；本机交互智能体及独立GGUF进程仍逐文件执行并在日志说明。
+已知边界：HTTP模型和本机智能体按所选配置以1...30个文件并发，单文件代码块串行；独立GGUF进程仍逐文件执行，工程完整构建验证由原有锁依次执行。
 文件队列与原版多API调度未证明完全等价（estimated）；注入算法保留保守语法限制，未证明随机位置与代码模板等价；
 方法数量、拆分行数与命名领域属于给模型的提示要求，不是已证明能强制达到的输出指标；编译通过也不证明行为等价。
 URL后缀异常边界、完整语法保护、自定义策略配置、Ruby Podfile复杂语法及CodeSwitch尚待进一步对照。
@@ -242,18 +242,20 @@ observed，默认 8 条（`L\x08` 后依次为）：
 
 ### API 配置对话框默认值（`ui.dialogs.api_config_dialog`，上一版的 estimated 已替换）
 
-observed，13 字段字典默认（键顺序）：`name="", provider="Doubao", api_key="",`
+展示名称说明：本节及 mechanics.json 的原版专用服务名称已按用户要求匿名化为“OpenAI 兼容”；原版地址仅作为调查事实记录。当前应用的新增配置使用通用自定义服务及示例地址，迁移已有配置时保留其实际连接信息，不能把此展示命名当成原始二进制文字。
+
+observed，13 字段字典默认（键顺序）：`name="", provider="OpenAI 兼容", api_key="",`
 `api_url="https://ark.cn-beijing.volces.com/api/v3/chat/completions", model="",`
 `multimodal=False, max_input_tokens=30000, max_output_tokens=32000, enabled=True,`
 `weight=1, concurrent_limit=1, rate_limit=1, timeout=300`。
 （`l\xb0\xea\x01`=30000，`l\x80\xfa\x01`=32000，`l\xac\x02`=300；`p` 为「重复上一常量」标记，
 故 concurrent/rate 与 weight 同值 1。此处 dialog 默认与 `_check_rate_limit` 的缺键回退 60 并存：
 dialog 总会写出 rate_limit 键，缺键时才用 60。）
-observed，服务商下拉只有四项：`Google Gemini | Doubao | OpenAI | Other`；
-切换服务商时填充的默认 URL：Doubao→`https://ark.cn-beijing.volces.com/api/v3/chat/completions`、
+observed，服务商下拉只有四项：`Google Gemini | OpenAI 兼容 | OpenAI | Other`；
+切换服务商时填充的默认 URL：OpenAI 兼容→`https://ark.cn-beijing.volces.com/api/v3/chat/completions`、
 OpenAI→`https://api.openai.com/v1/chat/completions`、
 Gemini→`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent`；
-模型输入占位：Doubao `例如: ep-20241203140648-xxxxx`、OpenAI `例如: gpt-4`、
+模型输入占位：OpenAI 兼容 `例如: ep-20241203140648-xxxxx`、OpenAI `例如: gpt-4`、
 Gemini `例如: gemini-2.5-pro`。spinbox：`max_input_tokens` 最小 1000、最大 200000000；
 `max_output_tokens` 最大 100000000；`weight` 1–10；并发提示 `单个API的最大并发请求数，建议1-3`。
 observed，请求体（`_call_api_for_dart` / `_build_request_payload_for_config`）：
@@ -964,3 +966,12 @@ Codex增加`--ephemeral`，使用`-`显式从stdin接收UTF-8完整提示，保�
 ## 2026-12-12 成功应用后的清理（后续用户要求）
 
 此前保留磁盘历史的记录为当时行为；当前在候选成功写入后，清理同一源码由本应用创建、带清理凭据且SHA-256未变的失败备份。每份新备份旁写入 .confution-failure.json，跨会话保留归属。仅成功生成候选、取消、应用失败、显式清空列表均不触发清理；其他文件、未标记旧备份、符号链接、手动修改的失败结果和 .confution-bak/.confution-tmp 不删除。清理出错只告警，不将已成功应用变为失败。此为用户要求的重建扩展，不是原版已验证规则。
+
+
+## 2026-12-13 扩展：通用服务名称、权限队列与本机并行
+
+本节按用户要求实现，不是原版反编译规则。兼容服务旧名称只在配置迁移兼容代码保留，用户界面使用通用名称。保存的 ID、地址、密钥、模型及任务选择不改变；版本6保存权限策略，版本1…5保持此前自动允许迁移。
+
+本机智能体文件并发夹紧1…30，默认1；每个文件块使用独立临时工作区、CLI进程或ACP会话；同一文件代码块及完整工程编译校验依次处理。GGUF仍为1，避免重复加载模型。停止时取消全部活跃会话并否决待处理审批，文件原文保护和候选校验保持原有规则。
+
+ACP按实际请求展示工具详情，询问模式只选择allow_once选项，没有一次性选项则取消并提示；自动模式优先allow_always。审批队列按请求ID回复，取消等待或结束会话释放等待者，迟到回复不能批准下一项。直连非交互CLI先审批整轮Full access，无法在运行中通过该协议回复逐次工具审批。系统权限、账号登录及组织策略不由本应用接管。真实账号端到端行为未在本轮验证。详见docs/AGENT-EXECUTION.zh-Hans.md。

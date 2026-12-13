@@ -35,16 +35,16 @@ enum ConfutionConstants {
     static let concurrentLimitRange = 1...30
     static let defaultLoadBalanceStrategy = "权重轮询"
 
-    // Original provider dropdown (APIConfigDialog): only these four.
-    static let originalProviders = ["Google Gemini", "Doubao", "OpenAI", "Other"]
+    // Provider names are generalized for this rebuild; original evidence is
+    // recorded separately in MECHANICS.md, not used as runtime branding.
+    static let originalProviders = ["Google Gemini", "OpenAI", "Other"]
     static let providerDefaultURLs: [String: String] = [
-        "Doubao": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
         "OpenAI": "https://api.openai.com/v1/chat/completions",
         "Google Gemini": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
     ]
     static let apiDialogDefaults = (
-        provider: "Doubao",
-        apiURL: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+        provider: "OpenAI 兼容（自定义）",
+        apiURL: "https://api.example.com/v1/chat/completions",
         maxInputTokens: 30000,
         maxOutputTokens: 32000,
         weight: 1,

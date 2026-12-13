@@ -168,10 +168,9 @@ final class AppState {
     var selectedAgentName: String = "OpenCode"
     var permissionPolicy: String = "自动允许"
     var customAgentCommand: String = ""
-    var pendingPermissionTitle: String? = nil
-    var pendingPermissionDetail: String? = nil
-    @ObservationIgnored private var permissionContinuation: CheckedContinuation<Bool, Never>?
-    @ObservationIgnored private var activePermissionSession: UUID?
+    var permissionRequests: [AgentPermissionRequest] = []
+    @ObservationIgnored var permissionContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    @ObservationIgnored var activePermissionSessions: Set<UUID> = []
 
     // 本机模型 (extension)
     var ggufFiles: [String] = []
@@ -197,8 +196,8 @@ final class AppState {
     private var failedSource: String = "full"
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var activeRunBuildSettings: BuildValidationSettings?
-    @ObservationIgnored private var activeRunner: LineStreamProcess?
-    @ObservationIgnored private var activeACPClient: ACPClient?
+    @ObservationIgnored private var activeRunners: [UUID: LineStreamProcess] = [:]
+    @ObservationIgnored private var activeACPClients: [UUID: ACPClient] = [:]
     private let apiClient = APIClient()
 
     // 增量混淆
@@ -305,7 +304,7 @@ final class AppState {
         do {
             if let data = try self.configurationStore.load() {
                 let saved = try JSONDecoder().decode(WorkspaceConfiguration.self, from: data)
-                guard (1...5).contains(saved.version) else { throw APIClientError.other("配置版本不受支持") }
+                guard (1...6).contains(saved.version) else { throw APIClientError.other("配置版本不受支持") }
                 saved.restore(into: self)
                 log("✅ 已恢复本机保存的配置")
             }
@@ -588,30 +587,6 @@ final class AppState {
         }
     }
 
-    // MARK: - Permissions (ACP)
-
-    func requestPermission(title: String, detail: String, sessionID: UUID? = nil) async -> Bool {
-        guard !Task.isCancelled else { return false }
-        if let sessionID, activePermissionSession != sessionID { return false }
-        switch permissionPolicy {
-        case "自动允许": return true
-        case "自动拒绝": return false
-        default:
-            return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-                pendingPermissionTitle = title
-                pendingPermissionDetail = detail
-                permissionContinuation = cont
-            }
-        }
-    }
-
-    func answerPermission(_ allow: Bool) {
-        permissionContinuation?.resume(returning: allow)
-        permissionContinuation = nil
-        pendingPermissionTitle = nil
-        pendingPermissionDetail = nil
-    }
-
     // MARK: - Refactor pipeline (全量 / 增量 / Flutter)
 
     func buildRefactorPrompt(files: [SourceFileRef]) -> String {
@@ -637,13 +612,12 @@ final class AppState {
 
     func stopRun() {
         runTask?.cancel()
-        activePermissionSession = nil
-        answerPermission(false)
-        activeRunner?.terminate()
-        if let client = activeACPClient {
+        activePermissionSessions.removeAll()
+        denyAllPermissions()
+        for runner in activeRunners.values { runner.terminate() }
+        for client in activeACPClients.values {
             Task { await client.shutdown() }
         }
-        activeACPClient = nil
         // Keep Start disabled until children finish cancellation and restore sources.
         currentStatusText = "当前状态：正在停止…"
         executionLog("🛑 已请求停止处理")
@@ -806,13 +780,13 @@ final class AppState {
         executionLog("已分析公开接口：\(protection.identifiers.count) 个受保护符号；启用注释清理、URL保护、语言专属重构规则和结果校验")
         let range = ConfutionConstants.concurrentLimitRange
         let configuredLimit = min(max(config.concurrentLimit, range.lowerBound), range.upperBound)
-        // Interactive agent sessions have one permission dialog/process handle.
-        // GGUF uses one model process to avoid duplicating model memory.
-        let serialRuntime = config.isLocalAgentProvider || config.provider == "本地 GGUF 模型"
+        // Each agent file has its own workspace, process and approval queue entry.
+        // GGUF stays serial to avoid duplicating model memory.
+        let serialRuntime = config.provider == "本地 GGUF 模型"
         let limit = serialRuntime ? 1 : configuredLimit
         executionLog("文件处理并发：\(limit)；同一文件的代码块按顺序处理")
         if serialRuntime && configuredLimit > 1 {
-            executionLog("本机智能体与GGUF进程当前逐文件执行；HTTP模型服务按配置并发")
+            executionLog("GGUF 模型逐文件执行，避免重复加载模型；本机智能体与 HTTP 服务按配置并发")
         }
         var consecutiveFailures = 0
         var done = 0
@@ -973,7 +947,7 @@ final class AppState {
     }
 
     private func runAgentRefactor(target: RefactorTarget, files: [SourceFileRef], root: String) async {
-        executionLog("本机智能体将逐文件处理临时副本，结果经统一校验后进入候选列表")
+        executionLog("本机智能体按配置并行处理独立临时副本，结果经统一校验后进入候选列表")
         let delivery: RefactorRules.Delivery = target.command.isEmpty && target.agent?.execKind == "aider" ? .agentFileEdit : .agentResponse
         await runPerFileRefactor(config: target.config, files: files, root: root, returnsSource: true, delivery: delivery) { file, code, prompt in
             try await self.generateUsingLocalAgent(target: target, file: file, code: code, prompt: prompt)
@@ -981,15 +955,18 @@ final class AppState {
     }
 
     private func generateUsingLocalAgent(target: RefactorTarget, file: SourceFileRef, code: String, prompt: String) async throws -> String {
+        try Task.checkCancellation()
+        guard target.permissionPolicy != "自动拒绝" else {
+            throw APIClientError.other("权限策略为自动拒绝，未启动智能体；请在设置的通用页更改")
+        }
         let workspace = try AgentWorkspace(file: file, code: code)
         defer { workspace.remove() }
         let permissionSession = UUID()
-        activePermissionSession = permissionSession
+        activePermissionSessions.insert(permissionSession)
         defer {
-            if activePermissionSession == permissionSession {
-                activePermissionSession = nil
-                answerPermission(false)
-            }
+            endPermissionSession(permissionSession)
+            activeRunners.removeValue(forKey: permissionSession)
+            activeACPClients.removeValue(forKey: permissionSession)
         }
         let root = workspace.directory.path
         let output = AgentOutputBuffer()
@@ -1004,14 +981,14 @@ final class AppState {
         }
         defer { outputPump.cancel(); appendExecutionOutput(output.take()) }
         let appendOut: @Sendable (String) -> Void = { text in
-            output.append(text)
+            if !text.isEmpty { output.append("[\(file.relativePath)] \(text)\(text.hasSuffix("\n") ? "" : "\n")") }
         }
         if !target.command.isEmpty {
             let launch = try acpLaunch(for: target)
-            let client = ACPClient(cwd: root) { title, _ in
-                await self.requestPermission(title: title, detail: "", sessionID: permissionSession)
+            let client = ACPClient(cwd: root, fullAccess: target.permissionPolicy == "自动允许") { title, detail in
+                await self.requestPermission(title: title, detail: "\(file.relativePath)\n\(detail)", sessionID: permissionSession, policy: target.permissionPolicy)
             }
-            activeACPClient = client
+            activeACPClients[permissionSession] = client
             var consumer: Task<Void, Never>?
             do {
                 let stream = try await client.start(executable: launch.executable, arguments: launch.arguments, environment: launch.environment)
@@ -1028,10 +1005,8 @@ final class AppState {
             } catch {
                 await client.shutdown()
                 await consumer?.value
-                activeACPClient = nil
                 throw error
             }
-            activeACPClient = nil
             try Task.checkCancellation()
             return try workspace.candidate(response: response.text)
         }
@@ -1040,12 +1015,20 @@ final class AppState {
             throw APIClientError.other("未检测到所选本机智能体，请先在 设置的模型与智能体页检测")
         }
 
+        if agent.execKind != nil {
+            guard await requestPermission(title: "启动 \(agent.name) · \(file.relativePath)",
+                detail: "此直连 CLI 使用非交互模式。本次批准允许该文件任务以 Full access 执行，不能逐次审批其工具调用；如需逐次审批，请配置支持 ACP 的入口。",
+                sessionID: permissionSession, policy: target.permissionPolicy) else {
+                throw APIClientError.other("已拒绝智能体本轮执行权限，未生成候选")
+            }
+            try Task.checkCancellation()
+        }
+
         if agent.execKind == "codex", let cli = agent.cliPath {
             executionLog("使用 \(agent.name) 直连：codex exec（一次性会话，沿用本机配置与登录；接收完整源码后生成候选）")
             let runner = LineStreamProcess()
-            activeRunner = runner
+            activeRunners[permissionSession] = runner
             let code = await DirectCLI.runCodexExec(binary: cli, cwd: root, prompt: prompt, model: target.config.model, effort: target.config.agentEffort ?? "", runner: runner, onResponse: response.replace, onText: appendOut)
-            activeRunner = nil
             guard code == 0 else { throw APIClientError.other("Codex退出码 \(code)，请查看输出") }
             try Task.checkCancellation()
             return try workspace.candidate(response: response.text)
@@ -1053,9 +1036,8 @@ final class AppState {
         if agent.execKind == "claude", let cli = agent.cliPath {
             executionLog("使用 \(agent.name) 直连：claude -p（沿用本机登录状态）")
             let runner = LineStreamProcess()
-            activeRunner = runner
+            activeRunners[permissionSession] = runner
             let code = await DirectCLI.runClaudeExec(binary: cli, cwd: root, prompt: prompt, model: target.config.model, effort: target.config.agentEffort ?? "", runner: runner, onResponse: response.replace, onText: appendOut)
-            activeRunner = nil
             guard code == 0 else { throw APIClientError.other("Claude Code退出码 \(code)，请查看输出") }
             try Task.checkCancellation()
             return try workspace.candidate(response: response.text)
@@ -1075,10 +1057,10 @@ final class AppState {
 
         // ACP transport (opencode acp / codex-acp / claude-code-acp / gemini / goose)
         let launch = try acpLaunch(for: target)
-        let client = ACPClient(cwd: root) { title, _ in
-            await self.requestPermission(title: title, detail: "", sessionID: permissionSession)
+        let client = ACPClient(cwd: root, fullAccess: target.permissionPolicy == "自动允许") { title, detail in
+            await self.requestPermission(title: title, detail: "\(agent.name) · \(file.relativePath)\n\(detail)", sessionID: permissionSession, policy: target.permissionPolicy)
         }
-        activeACPClient = client
+        activeACPClients[permissionSession] = client
         var consumer: Task<Void, Never>?
         do {
             let stream = try await client.start(executable: launch.executable, arguments: launch.arguments, environment: launch.environment)
@@ -1092,10 +1074,8 @@ final class AppState {
         } catch {
             await client.shutdown()
             await consumer?.value
-            activeACPClient = nil
             throw error
         }
-        activeACPClient = nil
         try Task.checkCancellation()
         return try workspace.candidate(response: response.text)
     }

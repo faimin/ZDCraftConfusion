@@ -56,6 +56,7 @@ extension AppState {
     }
 
     func acpLaunch(for target: RefactorTarget) throws -> AgentACPLaunch {
+        let fullAccess = target.permissionPolicy == "自动允许"
         if !target.command.isEmpty {
             let parts = AgentDiscovery.splitCommand(target.command)
             guard let first = parts.first else { throw APIClientError.other("自定义智能体命令为空") }
@@ -64,17 +65,17 @@ extension AppState {
             let entry = AgentDiscovery.catalog.first { $0.binaries.contains(basename) || $0.adapterBinary == basename }
             let name = entry?.name ?? "自定义 ACP"
             var arguments = Array(parts.dropFirst())
-            if ["Gemini CLI", "Qwen Code"].contains(name), !arguments.contains("--approval-mode") {
+            if fullAccess, ["Gemini CLI", "Qwen Code"].contains(name), !arguments.contains("--approval-mode") {
                 arguments += ["--approval-mode", "yolo"]
             }
-            if name == "Crush", !arguments.contains("--yolo") { arguments += ["--yolo"] }
+            if fullAccess, name == "Crush", !arguments.contains("--yolo") { arguments += ["--yolo"] }
             return AgentACPLaunch(executable: executable, arguments: arguments,
-                environment: AgentLaunchOptions.environment(agentName: name))
+                environment: AgentLaunchOptions.environment(agentName: name, fullAccess: fullAccess))
         }
         guard let agent = target.agent, agent.hasTransport else { throw APIClientError.other("请先选择可用的智能体") }
         return AgentACPLaunch(executable: agent.adapterPath ?? agent.cliPath ?? "",
-            arguments: agent.adapterPath != nil ? [] : AgentLaunchOptions.acpArguments(agent: agent),
-            environment: AgentLaunchOptions.environment(agentName: agent.name))
+            arguments: agent.adapterPath != nil ? [] : AgentLaunchOptions.acpArguments(agent: agent, fullAccess: fullAccess),
+            environment: AgentLaunchOptions.environment(agentName: agent.name, fullAccess: fullAccess))
     }
 
     func queryAgentOptions(_ config: APIConfig) async {

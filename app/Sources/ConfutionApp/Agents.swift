@@ -110,16 +110,18 @@ final class LineStreamProcess: @unchecked Sendable {
     }
 
     func waitForExit() async -> Int32 {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if let completedStatus {
-                lock.unlock()
-                continuation.resume(returning: completedStatus)
-            } else {
-                exitContinuations.append(continuation)
-                lock.unlock()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if let completedStatus {
+                    lock.unlock()
+                    continuation.resume(returning: completedStatus)
+                } else {
+                    exitContinuations.append(continuation)
+                    lock.unlock()
+                }
             }
-        }
+        } onCancel: { self.terminate() }
     }
 
     func terminate() {
@@ -383,9 +385,11 @@ actor ACPClient {
     private let cwd: String
     private let filesystemAccess: Bool
     private let permissionHandler: @Sendable (String, String) async -> Bool
+    private let fullAccess: Bool
     private var terminated = false
 
-    init(cwd: String, filesystemAccess: Bool = true, permissionHandler: @escaping @Sendable (String, String) async -> Bool) {
+    init(cwd: String, filesystemAccess: Bool = true, fullAccess: Bool = true, permissionHandler: @escaping @Sendable (String, String) async -> Bool) {
+        self.fullAccess = fullAccess
         self.cwd = cwd
         self.filesystemAccess = filesystemAccess
         self.permissionHandler = permissionHandler
@@ -510,7 +514,7 @@ actor ACPClient {
             guard let id = session["result"]["sessionId"].stringValue, !id.isEmpty else { throw ACPError.noSession }
             sessionID = id
             sessionSettings.value = session["result"]
-            if filesystemAccess { try await selectFullAccessMode() }
+            if filesystemAccess && fullAccess { try await selectFullAccessMode() }
         }
         guard let sessionID else { throw ACPError.noSession }
         if !model.isEmpty {
@@ -688,7 +692,11 @@ actor ACPClient {
                 return
             }
             let allowed = await permissionHandler("读取文件", contained)
-            guard allowed, !terminated else { return }
+            guard !terminated else { return }
+            guard allowed else {
+                respondError(code: -32000, message: "用户拒绝了读取")
+                return
+            }
             guard let text = try? String(contentsOfFile: contained, encoding: .utf8) else {
                 respondError(code: -32000, message: "无法读取文件")
                 return
@@ -724,13 +732,16 @@ actor ACPClient {
         case "session/request_permission":
             let toolCall = params["toolCall"]
             let title = toolCall["title"].stringValue ?? "智能体请求执行工具"
-            let allowed = await permissionHandler(title, "")
+            let allowed = await permissionHandler(title, AgentLaunchOptions.permissionDetail(toolCall))
             guard !terminated else { return }
-            if allowed, let optionID = AgentLaunchOptions.permissionOption(in: params["options"]) {
+            if allowed, let optionID = AgentLaunchOptions.permissionOption(in: params["options"], fullAccess: fullAccess) {
                 respond(result: .object([
                     "outcome": .object(["outcome": .string("selected"), "optionId": .string(optionID)]),
                 ]))
             } else {
+                if allowed {
+                    chunkContinuation?.yield("权限未授予：智能体未提供可用于本次审批的选项；询问模式不会代选永久授权。\n")
+                }
                 respond(result: .object([
                     "outcome": .object(["outcome": .string("cancelled")]),
                 ]))
@@ -768,6 +779,7 @@ enum DirectCLI {
         onText: @escaping @Sendable (String) -> Void
     ) async -> Int32 {
         do {
+            try Task.checkCancellation()
             let lines = try runner.run(
                 executable: binary,
                 arguments: ["exec", "--json", "--ephemeral", "--skip-git-repo-check",
@@ -843,6 +855,7 @@ enum DirectCLI {
         onText: @escaping @Sendable (String) -> Void
     ) async -> Int32 {
         do {
+            try Task.checkCancellation()
             let lines = try runner.run(
                 executable: binary,
                 arguments: ["-p", "--output-format", "stream-json", "--verbose",
@@ -1021,7 +1034,7 @@ actor APIClient {
             try checkStatus(response)
             guard let json = JSONValue(data: data) else { throw APIClientError.other("响应不是 JSON") }
             return json["response"].stringValue ?? ""
-        default: // OpenAI-compatible (Doubao / OpenAI / Other / LM Studio / custom)
+        default: // OpenAI-compatible chat-completions services
             if !config.apiKey.isEmpty {
                 request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
             }

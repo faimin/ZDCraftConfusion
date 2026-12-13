@@ -413,6 +413,9 @@ struct WorkbenchView: View {
         .background(Color.cfBackground)
         .foregroundStyle(Color.cfText)
         .preferredColorScheme(app.themeMode.colorScheme)
+        .sheet(isPresented: Binding(get: { !app.permissionRequests.isEmpty }, set: { _ in })) {
+            AgentPermissionReview(app: app)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("刷新", systemImage: "arrow.clockwise") {
@@ -447,14 +450,13 @@ struct WorkbenchView: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("本机智能体请求：\(title)").font(.system(size: 12.5, weight: .semibold))
+                Text("等待审批 \(app.permissionRequests.count) 项：\(title)").font(.system(size: 12.5, weight: .semibold))
                 if let detail = app.pendingPermissionDetail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 11)).foregroundStyle(Color.cfSecondary)
+                    Text(detail).font(.system(size: 11)).foregroundStyle(Color.cfSecondary).lineLimit(2)
                 }
             }
             Spacer()
-            RedButton(title: "拒绝") { app.answerPermission(false) }
-            BlueButton(title: "允许") { app.answerPermission(true) }
+            Text("请在审批窗口中处理").font(.caption).foregroundStyle(Color.cfSecondary)
         }
         .padding(10)
         .background(Color.cfWarningBg)

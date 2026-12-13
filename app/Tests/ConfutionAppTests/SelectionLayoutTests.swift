@@ -5,7 +5,7 @@ import Testing
 
 /// Switching editor rows through a real SwiftUI view must preserve routing.
 @MainActor
-@Test func editingConfigurationKeepsSavedCustomEndpoint() throws {
+@Test func editingConfigurationKeepsSavedCustomEndpoint() async throws {
     let state = selectionLayoutFixture()
     state.apiConfigs[2].apiURL = "https://fixture.invalid/custom/v1/chat/completions"
     let host = NSHostingView(rootView: ModelSettingsView(app: state))
@@ -42,14 +42,32 @@ import Testing
             try saveReviewImage(host, directory: directory, name: name)
             window.close()
         }
+        state.settingsTab = .general
+        try await renderAgentSettingsArtifacts(state: state, directory: directory)
     }
+}
+
+@MainActor private func renderAgentSettingsArtifacts(state: AppState, directory: String) async throws {
+    let content = SettingsPageView(app: state).frame(width: 760, height: 620)
+        .environment(\.colorScheme, .dark).foregroundStyle(Color.cfText).background(Color.cfBackground)
+    let host = NSHostingView(rootView: content)
+    host.sizingOptions = []
+    host.frame = CGRect(x: 0, y: 0, width: 760, height: 620)
+    settleSelectionLayout(host)
+    try saveReviewImage(host, directory: directory, name: "agent-permission-settings")
+
+    state.permissionRequests = [AgentPermissionRequest(id: UUID(), sessionID: nil,
+        title: "执行工具 · Feature.swift", detail: "Codex（ACP） · Feature.swift\n类型：execute\n命令：swift build\n本次请求只用于检查审批窗口布局。")]
+    try await renderReviewArtifact(AgentPermissionReview(app: state).background(Color.cfPanel),
+        size: NSSize(width: 608, height: 440),
+        to: URL(fileURLWithPath: directory).appendingPathComponent("agent-permission-review.png"))
 }
 
 @MainActor
 private func selectionLayoutFixture() -> AppState {
     let state = AppState(detectAgents: false)
     let local = APIConfig(name: "本机 Codex", provider: "本机智能体", agentName: "Codex")
-    state.apiConfigs = [APIConfig(name: "豆包（待配置）", provider: "Doubao"), local,
+    state.apiConfigs = [APIConfig(name: "OpenAI 兼容（待配置）", provider: "OpenAI 兼容"), local,
                         APIConfig(name: "云端备用模型配置（长名称布局检查）", provider: "OpenAI", apiKey: "fixture", model: "fixture-model-with-long-name")]
     state.agents = [DetectedAgent(name: "Codex", cliPath: "/fixture/codex", adapterPath: nil, acpArguments: [], execKind: "codex"),
                     DetectedAgent(name: "Claude Code", cliPath: "/fixture/claude", adapterPath: nil, acpArguments: [], execKind: "claude")]

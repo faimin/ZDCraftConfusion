@@ -28,6 +28,7 @@ struct SettingsPageView: View {
         .padding(16)
         .onChange(of: app.apiConfigs) { app.saveConfiguration() }
         .onChange(of: app.llamaCLIPath) { app.saveConfiguration() }
+        .onChange(of: app.permissionPolicy) { app.saveConfiguration() }
     }
 
     private var generalSettings: some View {
@@ -38,8 +39,13 @@ struct SettingsPageView: View {
                 }
             }
             SwiftUI.Section {
-                LabeledContent("执行权限", value: "Full access")
-                Text("本机智能体默认自动批准任务请求，沿用自身登录状态。任务从临时工作区启动；Full access 允许智能体访问工作区以外的文件。生成的候选结果仍在执行页查看和应用。")
+                Picker("权限请求", selection: $app.permissionPolicy) {
+                    ForEach(ConfutionConstants.permissionPolicies, id: \.self) { Text($0).tag($0) }
+                }
+                .disabled(app.isRunning)
+                Text("默认 Full access 自动批准。选择询问时，ACP 工具请求将逐项弹出审批；直连 CLI 在启动前批准整轮 Full access，不能逐次审批工具。系统权限和账号登录仍需在原工具中处理。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("询问仅处理智能体实际发出的请求，不能拦截其内部操作或覆盖自定义命令中已有的免审批设置。")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("智能体执行") }
             SwiftUI.Section("配置") {
@@ -213,7 +219,9 @@ private struct ConfigurationEditor: View {
                     if app.agentsDetecting { ProgressView().controlSize(.small) }
                 }
                 Text(app.agentsStatusText).font(.caption).foregroundStyle(.secondary)
-                LabeledContent("权限", value: "Full access · 自动批准")
+                LabeledContent("权限请求", value: app.permissionPolicy)
+                Text("在“通用”中更改权限策略。ACP 支持逐次审批；直连 CLI 在启动前授权整轮。")
+                    .font(.caption).foregroundStyle(.secondary)
             } header: { Text("本机智能体") } footer: {
                 Text("沿用智能体的登录与服务配置，无需在这里填写 API Key。")
             }
@@ -245,6 +253,13 @@ private struct ConfigurationEditor: View {
                 }
             } header: { Text("模型与推理") } footer: {
                 Text("留空沿用智能体设置。更换模型后档位恢复默认，可重新读取该模型支持的选项；不支持的显式选择会显示错误。")
+            }
+
+            SwiftUI.Section {
+                Stepper("同时处理文件：\(config.concurrentLimit)", value: $config.concurrentLimit,
+                    in: ConfutionConstants.concurrentLimitRange)
+            } header: { Text("文件并行") } footer: {
+                Text("每个文件使用独立会话；同一文件的代码块依次处理，完整构建验证依次进行。运行中的任务沿用开始时的配置。")
             }
 
             SwiftUI.Section {
