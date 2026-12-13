@@ -34,7 +34,7 @@ private struct StartFixture {
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
 
-@MainActor @Test(arguments: ["codex", "claude", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude", "acp"])
 func agentReturnedSourceIsAcceptedWithoutAnyFileEditing(kind: String) async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
@@ -59,7 +59,7 @@ func agentReturnedSourceIsAcceptedWithoutAnyFileEditing(kind: String) async thro
     #expect(try String(contentsOf: fixture.project.appendingPathComponent("Feature.m"), encoding: .utf8).contains("return 1"))
 }
 
-@MainActor @Test(arguments: ["codex", "claude", "aider", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude", "aider", "acp"])
 func unchangedAgentSourceIsNotReportedAsSuccessfulRefactor(kind: String) async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
@@ -80,7 +80,7 @@ func unchangedAgentSourceIsNotReportedAsSuccessfulRefactor(kind: String) async t
     #expect(state.executionOutput.contains("未返回有效修改"))
 }
 
-@MainActor @Test(arguments: ["codex", "claude", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude", "acp"])
 func failedAgentTurnRejectsEvenAPartiallyEditedFile(kind: String) async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
@@ -131,7 +131,7 @@ private func writeACPResultFixture(to executable: URL, source: String, stopReaso
     """.write(to: executable, atomically: true, encoding: .utf8)
 }
 
-@MainActor @Test(arguments: [true, false])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: [true, false])
 func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
@@ -166,12 +166,10 @@ func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) a
 }
 
 @MainActor private func finishRun(_ state: AppState) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    if state.isRunning { state.stopRun(); Issue.record("Fixture run did not finish") }
+    try await waitForRefactorTest(state) { !state.isRunning }
 }
 
-@MainActor @Test func restoredProjectStartsAgentWithoutManualRescan() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func restoredProjectStartsAgentWithoutManualRescan() async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
     let store = MemoryConfigurationStorage()
@@ -192,7 +190,7 @@ func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) a
     #expect(try String(contentsOf: file, encoding: .utf8).contains("return 1"))
 }
 
-@MainActor @Test func startRechecksRootAndBlacklistInsteadOfUsingStaleScan() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func startRechecksRootAndBlacklistInsteadOfUsingStaleScan() async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
     let state = AppState(detectAgents: false, configurationStore: MemoryConfigurationStorage())
@@ -218,7 +216,7 @@ func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) a
     #expect(state.currentStatusText.contains("未开始"))
 }
 
-@MainActor @Test func stoppingDuringStartupDoesNotLaunchAgent() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func stoppingDuringStartupDoesNotLaunchAgent() async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
     let state = AppState(detectAgents: false, configurationStore: MemoryConfigurationStorage())
@@ -233,7 +231,7 @@ func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) a
     #expect(!state.executionOutput.contains("直连"))
 }
 
-@MainActor @Test func selectedAgentFailureIsVisibleAndNeverFallsBackToCloud() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func selectedAgentFailureIsVisibleAndNeverFallsBackToCloud() async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
     try "#!/bin/sh\nprintf 'fixture login required\\n' >&2\nexit 7\n".write(to: fixture.executable, atomically: true, encoding: .utf8)
@@ -251,7 +249,7 @@ func splitAgentFilePreservesUnchangedProtectedDeclaration(changePrivate: Bool) a
     #expect(state.currentStatusText.contains("全部失败"))
 }
 
-@MainActor @Test func startUsesSnapshotModelEffortAndFullAccessFlags() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func startUsesSnapshotModelEffortAndFullAccessFlags() async throws {
     let fixture = try StartFixture()
     defer { fixture.remove() }
     let argumentsFile = fixture.directory.appendingPathComponent("launch.txt")

@@ -18,13 +18,10 @@ private let injectionSource = "- (int)work { return 1; }\n"
 }
 
 @MainActor private func settleFileOperation(_ state: AppState) async throws {
-    await Task.yield()
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(!state.isRunning)
+    try await waitForRefactorTest(state) { !state.isRunning }
 }
 
-@MainActor @Test func reviewInjectionRespectsDeselectedLanguage() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewInjectionRespectsDeselectedLanguage() async throws {
     let (state, root, file) = try injectionFixture()
     defer { try? FileManager.default.removeItem(at: root) }
     state.injProcessObjC = false
@@ -34,7 +31,7 @@ private let injectionSource = "- (int)work { return 1; }\n"
     #expect(!FileManager.default.fileExists(atPath: file.path + ConfutionConstants.backupSuffix))
 }
 
-@MainActor @Test func reviewInjectionBackupFailureDoesNotModifySource() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewInjectionBackupFailureDoesNotModifySource() async throws {
     let (state, root, file) = try injectionFixture()
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(atPath: file.path + ConfutionConstants.backupSuffix, withIntermediateDirectories: true)
@@ -44,7 +41,7 @@ private let injectionSource = "- (int)work { return 1; }\n"
     #expect(!state.injectionLogText.contains("✅ 注入完成"))
 }
 
-@MainActor @Test func reviewInjectionImmediateStopDoesNotWriteQueuedFile() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewInjectionImmediateStopDoesNotWriteQueuedFile() async throws {
     let (state, root, file) = try injectionFixture()
     defer { try? FileManager.default.removeItem(at: root) }
     state.runInjection()
@@ -54,7 +51,7 @@ private let injectionSource = "- (int)work { return 1; }\n"
     #expect(state.injectionLogText.contains("停止"))
 }
 
-@MainActor @Test func reviewStegoUnreadableCarrierRemainsIntact() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewStegoUnreadableCarrierRemainsIntact() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("review-carrier-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -113,7 +110,7 @@ private let injectionSource = "- (int)work { return 1; }\n"
     #expect(try JSONSerialization.jsonObject(with: Data(contentsOf: json)) is [String: Any])
 }
 
-@MainActor @Test func reviewRenameRollbackPreservesFirstBackupAndCanWriteNewVersion() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewRenameRollbackPreservesFirstBackupAndCanWriteNewVersion() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("review-rename-rollback-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }

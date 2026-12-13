@@ -73,7 +73,7 @@ private func workflowDirectory() throws -> URL {
     #expect(state.gitSelectedFiles.isEmpty)
 }
 
-@MainActor @Test func reviewIncrementalStartAppliesEditedRangeWithoutIntermediateButton() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func reviewIncrementalStartAppliesEditedRangeWithoutIntermediateButton() async throws {
     let root = try workflowDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     _ = await ProcessRunner.run(executable: "/usr/bin/git", arguments: ["init", "--quiet", root.path])
@@ -97,14 +97,12 @@ private func workflowDirectory() throws -> URL {
     await state.loadGitChanges(applyRange: false, force: true)
     state.gitStartIndex = 1; state.gitEndIndex = 1
     state.startRefactor(source: "incremental")
-    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    if state.isRunning { state.stopRun(); Issue.record("Incremental start did not finish") }
+    try await waitForRefactorTest(state) { !state.isRunning }
     #expect(state.candidates.keys.sorted() == [root.appendingPathComponent("B.m").path], Comment(rawValue: state.executionOutput))
     #expect(state.gitSelectedFiles == ["B.m"])
 }
 
-@MainActor @Test(arguments: ["project", "base"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["project", "base"])
 func reviewIncrementalStartRefreshesChangedGitContext(change: String) async throws {
     let fixtureRoot = try workflowDirectory()
     defer { try? FileManager.default.removeItem(at: fixtureRoot) }
@@ -156,9 +154,7 @@ func reviewIncrementalStartRefreshesChangedGitContext(change: String) async thro
     if change == "project" { state.projectPath = second.path }
     else { state.gitBaseCommit = secondBase.stdout.trimmingCharacters(in: .whitespacesAndNewlines) }
     state.startRefactor(source: "incremental")
-    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    if state.isRunning { state.stopRun(); Issue.record("Incremental context refresh did not finish") }
+    try await waitForRefactorTest(state) { !state.isRunning }
     #expect(state.gitSelectedFiles == ["B.m"], Comment(rawValue: state.executionOutput))
     #expect(state.candidates.keys.sorted() == [nextRoot.appendingPathComponent("B.m").path], Comment(rawValue: state.executionOutput))
 }
