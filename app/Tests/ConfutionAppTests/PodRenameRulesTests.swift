@@ -217,6 +217,7 @@ private struct PodRenameFixture {
     defer { fixture.remove() }
     try fixture.write("Podfile", "pod 'Legacy', :path => 'Local/Legacy'\n")
     try fixture.write("Local/Legacy/LegacyClient.m", "@implementation LegacyClient\n@end\n")
+    try fixture.write("Local/Legacy/LegacyClient.h", "@interface LegacyClient\n@end\n")
     try fixture.write("App.xcodeproj/project.pbxproj", "path = LegacyClient.m;\npath = \"Local/Legacy/LegacyClient.m\";\n")
     try fixture.write("Config/Debug.xcconfig", "MODULEMAP_FILE = $(SRCROOT)/Local/Legacy/LegacyClient.h\nPRODUCT_MODULE_NAME = Legacy\n")
     _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
@@ -225,4 +226,111 @@ private struct PodRenameFixture {
     #expect(try fixture.read("App.xcodeproj/project.pbxproj") == "path = ModernClient.m;\npath = \"Local/Modern/ModernClient.m\";\n")
     #expect(try fixture.read("Config/Debug.xcconfig") == "MODULEMAP_FILE = $(SRCROOT)/Local/Modern/ModernClient.h\nPRODUCT_MODULE_NAME = Modern\n")
     #expect(try fixture.read("Local/Modern/ModernClient.m") == "@implementation LegacyClient\n@end\n")
+}
+
+@Test func podRenameRewritesOnlyPathsThatActuallyMove() throws {
+    let fixture = try PodRenameFixture(); defer { fixture.remove() }
+    try fixture.write("Podfile", "pod 'Legacy', :path => 'Local/LegacyKit'\n")
+    try fixture.write("Local/LegacyKit/Legacy.swift", "import Legacy\n")
+    try fixture.write("App/LegacyApp.swift", "import Legacy\n")
+    try fixture.write("App.xcodeproj/project.pbxproj", "path = App/LegacyApp.swift;\npath = Local/LegacyKit/Legacy.swift;\n")
+    _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
+        .init(name: "Legacy", type: "本地", pathOrVersion: "Local/LegacyKit", newName: "Modern")
+    ])
+    #expect(fixture.exists("App/LegacyApp.swift"))
+    #expect(fixture.exists("Local/ModernKit/Modern.swift"))
+    let projectReferences = try fixture.read("App.xcodeproj/project.pbxproj")
+    #expect(projectReferences == "path = App/LegacyApp.swift;\npath = Local/ModernKit/Modern.swift;\n")
+}
+
+@Test func podRenameUpdatesQuotedPathsWithSpaces() throws {
+    let fixture = try PodRenameFixture(); defer { fixture.remove() }
+    try fixture.write("Podfile", "pod 'Legacy', :path => 'Local/Legacy Kit'\n")
+    try fixture.write("Local/Legacy Kit/Legacy.swift", "import Legacy\n")
+    try fixture.write("App.xcodeproj/project.pbxproj", "path = \"Local/Legacy Kit/Legacy.swift\";\n")
+    _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
+        .init(name: "Legacy", type: "本地", pathOrVersion: "Local/Legacy Kit", newName: "Modern")
+    ])
+    let references = try fixture.read("App.xcodeproj/project.pbxproj")
+    #expect(references == "path = \"Local/Modern Kit/Modern.swift\";\n")
+}
+
+@Test func podRenameDoesNotTreatUnresolvedProjectGroupNamesAsModules() throws {
+    let fixture = try PodRenameFixture(); defer { fixture.remove() }
+    try fixture.write("Podfile", "pod 'Legacy', :path => 'Local/Legacy'\n")
+    try fixture.write("Local/Legacy/Legacy.swift", "import Legacy\n")
+    try fixture.write("App/Legacy/Feature.swift", "import Legacy\n")
+    try fixture.write("App.xcodeproj/project.pbxproj", "path = Legacy;\nPRODUCT_MODULE_NAME = Legacy;\n")
+    _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
+        .init(name: "Legacy", type: "本地", pathOrVersion: "Local/Legacy", newName: "Modern")
+    ])
+    let references = try fixture.read("App.xcodeproj/project.pbxproj")
+    #expect(references == "path = Legacy;\nPRODUCT_MODULE_NAME = Modern;\n")
+    #expect(fixture.exists("App/Legacy/Feature.swift"))
+}
+
+@Test func podRenameResolvesNestedProjectGroupsWithoutChangingUnrelatedGroups() throws {
+    let fixture = try PodRenameFixture(); defer { fixture.remove() }
+    try fixture.write("Podfile", "pod 'Legacy', :path => 'Local/Legacy'\n")
+    try fixture.write("Local/Legacy/Legacy.swift", "import Legacy\n")
+    try fixture.write("App/Legacy/Legacy.swift", "import Legacy\n")
+    let project = """
+    // !$*UTF8*$!
+    {
+        archiveVersion = 1;
+        objectVersion = 56;
+        objects = {
+            PROJECT = { isa = PBXProject; mainGroup = ROOT; };
+            ROOT = { isa = PBXGroup; children = (LOCAL, APP); sourceTree = "<group>"; };
+            LOCAL = { isa = PBXGroup; children = (POD); path = Local; sourceTree = "<group>"; };
+            POD /* Legacy */ = { isa = PBXGroup; children = (SOURCE); path = Legacy; sourceTree = "<group>"; };
+            SOURCE = { isa = PBXFileReference; path = "Legacy.swift"; sourceTree = "<group>"; };
+            APP = { isa = PBXGroup; children = (OTHER); path = App; sourceTree = "<group>"; };
+            OTHER = { isa = PBXGroup; children = (UNCHANGED); path = Legacy; sourceTree = "<group>"; };
+            UNCHANGED = { isa = PBXFileReference; path = "Legacy.swift"; sourceTree = "<group>"; };
+        };
+        rootObject = PROJECT;
+    }
+    """
+    try fixture.write("App.xcodeproj/project.pbxproj", project)
+    _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
+        .init(name: "Legacy", type: "本地", pathOrVersion: "Local/Legacy", newName: "Modern")
+    ])
+    let expected = project
+        .replacingOccurrences(of: "POD /* Legacy */ = { isa = PBXGroup; children = (SOURCE); path = Legacy;", with: "POD /* Legacy */ = { isa = PBXGroup; children = (SOURCE); path = Modern;")
+        .replacingOccurrences(of: "SOURCE = { isa = PBXFileReference; path = \"Legacy.swift\";", with: "SOURCE = { isa = PBXFileReference; path = \"Modern.swift\";")
+    #expect(try fixture.read("App.xcodeproj/project.pbxproj") == expected)
+    #expect(fixture.exists("Local/Modern/Modern.swift"))
+    #expect(fixture.exists("App/Legacy/Legacy.swift"))
+}
+
+@Test func podRenameUsesContainingXcodeProjectRootAndPreservesUnmovedPathSpelling() throws {
+    let fixture = try PodRenameFixture(); defer { fixture.remove() }
+    try fixture.write("Podfile", "pod 'Legacy', :path => 'Project/Local/Legacy'\n")
+    try fixture.write("Project/Local/Legacy/Legacy.swift", "import Legacy\n")
+    try fixture.write("Project/App/Feature.swift", "let feature = true\n")
+    let project = """
+    {
+        objects = {
+            PROJECT = { isa = PBXProject; mainGroup = ROOT; };
+            ROOT = { isa = PBXGroup; children = (VIRTUAL, APP, SDK); sourceTree = "<group>"; };
+            VIRTUAL = { isa = PBXGroup; name = Dependencies; children = (LOCAL); sourceTree = "<group>"; };
+            LOCAL = { isa = PBXGroup; children = (POD); path = Local; sourceTree = SOURCE_ROOT; };
+            POD = { isa = PBXGroup; children = (SOURCE); path = Legacy; sourceTree = "<group>"; };
+            SOURCE = { isa = PBXFileReference; path = Legacy.swift; sourceTree = "<group>"; };
+            APP = { isa = PBXGroup; path = "App/../App"; sourceTree = "<group>"; };
+            SDK = { isa = PBXFileReference; path = Legacy.swift; sourceTree = SDKROOT; };
+        };
+        rootObject = PROJECT;
+    }
+    """
+    try fixture.write("Project/App.xcodeproj/project.pbxproj", project)
+    _ = try PodRenameRules.execute(root: fixture.root.path, pods: [
+        .init(name: "Legacy", type: "本地", pathOrVersion: "Project/Local/Legacy", newName: "Modern")
+    ])
+    let expected = project
+        .replacingOccurrences(of: "children = (SOURCE); path = Legacy;", with: "children = (SOURCE); path = Modern;")
+        .replacingOccurrences(of: "SOURCE = { isa = PBXFileReference; path = Legacy.swift;", with: "SOURCE = { isa = PBXFileReference; path = Modern.swift;")
+    #expect(try fixture.read("Project/App.xcodeproj/project.pbxproj") == expected)
+    #expect(fixture.exists("Project/Local/Modern/Modern.swift"))
 }

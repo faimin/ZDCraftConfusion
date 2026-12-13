@@ -59,12 +59,10 @@ private struct RetryFixture {
 }
 
 @MainActor private func awaitRetry(_ state: AppState) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    if state.isRunning { state.stopRun(); Issue.record("Retry did not finish") }
+    try await waitForRefactorTest(state) { !state.isRunning }
 }
 
-@MainActor @Test func retryAllActuallyRunsAndKeepsFailuresUntilSuccess() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func retryAllActuallyRunsAndKeepsFailuresUntilSuccess() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()
@@ -83,11 +81,13 @@ private struct RetryFixture {
     #expect(try String(contentsOf: fixture.project.appendingPathComponent("A.m"), encoding: .utf8).contains("return 1"))
 }
 
-@MainActor @Test func retrySelectedUsesOriginalProjectAndIgnoresSkipAndGitSelection() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func retrySelectedUsesOriginalProjectAndIgnoresSkipAndGitSelection() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()
-    state.gitChanged = ["A.m", "B.m", "C.m"]
+    let initialized = await ProcessRunner.run(executable: "/usr/bin/git", arguments: ["init", "--quiet", fixture.project.path])
+    try #require(initialized.status == 0)
+    await state.loadGitChanges(applyRange: false, force: true)
     state.gitSelectedFiles = ["A.m", "B.m", "C.m"]
     state.startRefactor(source: "incremental")
     try await awaitRetry(state)
@@ -111,7 +111,7 @@ private struct RetryFixture {
     #expect(state.candidateSourceRoot == fixture.project.path)
 }
 
-@MainActor @Test func refreshAndEmptySelectionNeverDiscardOrLaunchFailures() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func refreshAndEmptySelectionNeverDiscardOrLaunchFailures() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()
@@ -131,7 +131,7 @@ private struct RetryFixture {
     #expect(try Data(contentsOf: fixture.calls).isEmpty)
 }
 
-@MainActor @Test func retryDoesNotLoseMissingFilteredOrFailedFiles() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func retryDoesNotLoseMissingFilteredOrFailedFiles() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()
@@ -150,7 +150,7 @@ private struct RetryFixture {
     #expect(try String(contentsOf: fixture.calls, encoding: .utf8) == "C.m\n")
 }
 
-@MainActor @Test func invalidRetryAndPreparationCancellationKeepRecordsAndCandidates() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func invalidRetryAndPreparationCancellationKeepRecordsAndCandidates() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()
@@ -210,7 +210,7 @@ private struct RetryFixture {
     #expect(try String(contentsOfFile: backupPath, encoding: .utf8) == rejectedCode)
 }
 
-@MainActor @Test func retrySeveralFilesKeepsOnlyUnsuccessfulSelections() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func retrySeveralFilesKeepsOnlyUnsuccessfulSelections() async throws {
     let fixture = try RetryFixture()
     defer { fixture.remove() }
     let state = fixture.state()

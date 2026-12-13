@@ -60,7 +60,7 @@ struct SettingsPageView: View {
     private var aboutSettings: some View {
         Form {
             SwiftUI.Section("Code Workbench") {
-                LabeledContent("版本", value: "3.0.0")
+                LabeledContent("版本", value: ApplicationVersion.display)
                 Text("原生 macOS 代码重构与混淆工作台。支持本机智能体、OpenAI 兼容服务以及本机模型。")
                 Text("部分复杂规则与原版的运行等价性仍在验证中。")
                     .font(.caption).foregroundStyle(.secondary)

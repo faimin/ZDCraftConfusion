@@ -12,7 +12,7 @@ enum SourceChunker {
     }
 
     static func prepare(code: String, file: SourceFileRef, tokenLimit: Int) async throws -> [Chunk] {
-        if SourceTokenizer.shared.count(code) < tokenLimit {
+        if try SourceTokenizer.shared.countCheckingCancellation(code) < tokenLimit {
             return [Chunk(byteRange: 0..<code.utf8.count, code: code, context: "", wholeFile: true)]
         }
         var structure: Any?
@@ -36,7 +36,7 @@ enum SourceChunker {
     static func split(code: String, path: String, tokenLimit: Int, swiftStructure: Any? = nil) throws -> [Chunk] {
         guard tokenLimit > 0 else { throw APIClientError.other("输入Token上限必须大于0") }
         let bytes = Data(code.utf8)
-        if SourceTokenizer.shared.count(code) < tokenLimit {
+        if try SourceTokenizer.shared.countCheckingCancellation(code) < tokenLimit {
             return [.init(byteRange: 0..<bytes.count, code: code, context: "", wholeFile: true)]
         }
         var ranges: [(Range<Int>, String)] = []
@@ -49,7 +49,7 @@ enum SourceChunker {
                 if kind.contains(".decl."), let start = item["key.offset"] as? Int,
                    let length = item["key.length"] as? Int, start >= 0, length > 0, start <= bytes.count, length <= bytes.count - start,
                    let text = String(data: bytes.subdata(in: start..<(start + length)), encoding: .utf8) {
-                    if SourceTokenizer.shared.count(text) < tokenLimit {
+                    if try SourceTokenizer.shared.countCheckingCancellation(text) < tokenLimit {
                         ranges.append((start..<(start + length), context)); return
                     }
                     guard item["key.substructure"] != nil else { throw APIClientError.other("单个Swift声明超过输入上限：\(name)") }
@@ -93,7 +93,7 @@ enum SourceChunker {
         for (range, context) in ranges.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
             guard range.lowerBound >= previousEnd, range.upperBound <= bytes.count,
                   let text = String(data: bytes.subdata(in: range), encoding: .utf8) else { throw APIClientError.other("拆分声明范围无效") }
-            guard SourceTokenizer.shared.count(text) < tokenLimit else { throw APIClientError.other("单个声明仍超过输入Token上限，请提高上限；未截断代码") }
+            guard try SourceTokenizer.shared.countCheckingCancellation(text) < tokenLimit else { throw APIClientError.other("单个声明仍超过输入Token上限，请提高上限；未截断代码") }
             chunks.append(.init(byteRange: range, code: text, context: context, wholeFile: false))
             previousEnd = range.upperBound
         }

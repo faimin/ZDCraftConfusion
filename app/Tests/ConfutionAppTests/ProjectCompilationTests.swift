@@ -17,11 +17,13 @@ import Testing
     """.write(to: analyzer, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: analyzer.path)
     let file = SourceFileRef(relativePath: "feature.dart", absolutePath: fileURL.path, size: 0)
-    let result = await ProjectCompilation.shared.validateDart(code: "class Candidate {}", file: file, root: root.path, executable: analyzer.path)
+    let compilation = ProjectCompilation(journalRoot: root.appendingPathComponent("journals"))
+    let result = await compilation.validateDart(code: "class Candidate {}", file: file, root: root.path, executable: analyzer.path)
     #expect(!result.accepted)
     #expect(result.detail.contains("analysis failed"))
     #expect(try String(contentsOf: root.appendingPathComponent("observed.txt"), encoding: .utf8) == "class Candidate {}")
     #expect(try String(contentsOf: fileURL, encoding: .utf8) == "class Original {}")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("journals").path) == [".lock"])
 }
 
 @Test func compilerAcceptedSwiftRawLiteralDoesNotFailApproximateDelimiterCheck() async throws {
@@ -30,7 +32,8 @@ import Testing
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let code = ##"let text = #"embedded " quotes and unmatched { [ ( are literal"#"##
     let file = SourceFileRef(relativePath: "feature.swift", absolutePath: root.appendingPathComponent("feature.swift").path, size: 0)
-    let result = await RefactorValidation.validate(code: code, file: file, root: root.path)
+    let result = await RefactorValidation.validate(code: code, file: file, root: root.path,
+        compiler: ProjectCompilation(journalRoot: root.appendingPathComponent("journals")))
     #expect(result.accepted, "\(result.detail)")
 }
 
@@ -59,11 +62,13 @@ import Testing
     """.write(to: builder, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: builder.path)
     let file = SourceFileRef(relativePath: "Feature.m", absolutePath: source.path, size: 0)
-    let result = await ProjectCompilation.shared.validate(code: "candidate", file: file, root: directory.path, executable: builder.path)
+    let compilation = ProjectCompilation(journalRoot: directory.appendingPathComponent("journals"))
+    let result = await compilation.validate(code: "candidate", file: file, root: directory.path, executable: builder.path)
     #expect(!result.accepted)
     #expect(result.detail.contains("compile fixture rejected"))
     #expect(try String(contentsOf: directory.appendingPathComponent("observed.txt"), encoding: .utf8) == "candidate")
     #expect(try String(contentsOf: source, encoding: .utf8) == "original")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("journals").path) == [".lock"])
 }
 
 @Test func tokenizerUsesOriginalVocabularyForNativeAndChineseCode() {

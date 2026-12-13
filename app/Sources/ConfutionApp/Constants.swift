@@ -124,9 +124,11 @@ enum ConfutionConstants {
     static let stegoUIChunkDefault = 4096
     static let stegoMarker: [UInt8] = [0xDE, 0xAD, 0xBE, 0xEF] + Array("STEG".utf8)
     static let stegoCompressionLevelNote = "zlib level 6"
-    static let stegoSafeExtensionsManager = [".json", ".dat", ".mp3", ".bin", ".plist", ".lottie", ".mp4", ".svga"]
+    // Current append implementation only treats opaque DAT/BIN as safe.
+    static let stegoSafeExtensionsManager = [".dat", ".bin"]
+    static let stegoAppendCompatibleExtensions: Set<String> = [".dat", ".bin", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4"]
     static let stegoUICarrierExtensions = [".json", ".svga", ".plist", ".mp4", ".mp3", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".lottie", ".dat", ".bin"]
-    static let stegoLowSafetyExtensions: Set<String> = [".png", ".jpg", ".jpeg"]
+    static let stegoLowSafetyExtensions: Set<String> = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4"]
     static let backupSuffix = ".confution-bak"
 
     // MARK: - Git incremental

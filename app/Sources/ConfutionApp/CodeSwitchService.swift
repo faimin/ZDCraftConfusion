@@ -28,7 +28,7 @@ enum CodeSwitchService {
 
     /// The original worker's eleven patterns. .build is this Swift rebuild's exclusion.
     static let defaultIgnorePatterns = [".git", ".svn", "__pycache__", "*.xcworkspace", "*.xcodeproj",
-        "Pods", "build", "DerivedData", ".dart_tool", ".pub", ".pub-cache", ".build"]
+        "Pods", "build", "DerivedData", ".dart_tool", ".pub", ".pub-cache", ".build", ".confution-backups"]
     private static let switchLock = NSLock()
     private struct SwitchError: LocalizedError {
         let message: String
@@ -153,7 +153,15 @@ enum CodeSwitchService {
         guard FileManager.default.fileExists(atPath: root.path, isDirectory: &directory), directory.boolValue else {
             throw SwitchError(message: "代码切换目录不存在或不是文件夹")
         }
+        try rejectRecoveryPath(root)
+        try rejectRecoveryPath(physicalURL(root))
         return root
+    }
+
+    private static func rejectRecoveryPath(_ url: URL) throws {
+        guard !url.pathComponents.contains(".confution-backups") else {
+            throw SwitchError(message: "恢复备份目录不可用于代码切换")
+        }
     }
 
     private static func shouldIgnore(_ relative: String, patterns: [String]) -> Bool {
@@ -176,6 +184,8 @@ enum CodeSwitchService {
 
     private static func digest(_ path: String, root: URL) throws -> String {
         let file = URL(fileURLWithPath: path).standardizedFileURL
+        try rejectRecoveryPath(file)
+        try rejectRecoveryPath(physicalURL(file))
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let physicalRoot = try physicalURL(root)
         let physicalPrefix = physicalRoot.path.hasSuffix("/") ? physicalRoot.path : physicalRoot.path + "/"

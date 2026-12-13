@@ -73,7 +73,7 @@ struct LogEntry: Identifiable {
     let text: String
 }
 
-struct NameMapping: Identifiable {
+struct NameMapping: Identifiable, Sendable {
     let id = UUID()
     var oldName: String
     var newName: String
@@ -99,6 +99,10 @@ final class AppState {
     var themeMode: AppThemeMode = .dark
     @ObservationIgnored private let themeStore: UserDefaults
     @ObservationIgnored private let configurationStore: any ConfigurationStorage
+    @ObservationIgnored let projectCompiler: ProjectCompilation
+    @ObservationIgnored private let refactorProgressStore: RefactorProgressStore
+    @ObservationIgnored private var progressClearTask: Task<Void, Never>?
+    @ObservationIgnored private var progressCheckpointEpoch = 0
 
     func setThemeMode(_ mode: AppThemeMode, persist: Bool = true) {
         themeMode = mode
@@ -133,6 +137,9 @@ final class AppState {
     var blacklistSelectedIndex: Int? = nil
     var unprotectedDirs: [String] = []
     var unprotectedInput: String = ""
+    var unprotectedSelectedDirectory: String?
+    var compilationRecoveryIssues: [String] = []
+    var isCheckingCompilationRecovery = false
 
     // 代码切换
     var codeSwitchUseMainDir: Bool = true
@@ -202,13 +209,16 @@ final class AppState {
 
     // 增量混淆
     var gitBaseCommit: String = ""
-    var gitStartIndex: Int = 0
-    var gitEndIndex: Int = 0
+    var gitStartIndex: Int = 0 { didSet { if gitStartIndex != oldValue { gitRangeNeedsApply = true } } }
+    var gitEndIndex: Int = 0 { didSet { if gitEndIndex != oldValue { gitRangeNeedsApply = true } } }
+    private var gitRangeNeedsApply = false
     var gitForceRescan: Bool = false
     var gitChanged: [String] = []
     var gitSelected: String? = nil
     var gitDiffText: String = "请选择文件查看diff"
     var gitSelectedFiles: Set<String> = []
+    private var gitScanContext: String?
+    private var gitScanGeneration = UUID()
 
     // Flutter
     var flutterPath: String = ""
@@ -277,8 +287,14 @@ final class AppState {
     var statusText: String = "就绪"
 
     init(detectAgents: Bool = true, themeStore: UserDefaults = .standard,
-         configurationStore: (any ConfigurationStorage)? = nil) {
+         configurationStore: (any ConfigurationStorage)? = nil,
+         refactorProgressStore: RefactorProgressStore? = nil,
+         projectCompiler: ProjectCompilation? = nil) {
         self.themeStore = themeStore
+        self.projectCompiler = projectCompiler ?? (detectAgents ? .shared : ProjectCompilation(
+            journalRoot: FileManager.default.temporaryDirectory.appendingPathComponent("confution-compilation-\(UUID())", isDirectory: true)))
+        self.refactorProgressStore = refactorProgressStore ?? RefactorProgressStore(
+            directory: detectAgents ? RefactorProgressStore.defaultDirectory : nil)
         self.configurationStore = configurationStore ?? (detectAgents
             ? KeychainConfigurationStorage() as any ConfigurationStorage
             : MemoryConfigurationStorage() as any ConfigurationStorage)
@@ -312,9 +328,59 @@ final class AppState {
             log("⚠️ 无法恢复配置：\(error.localizedDescription)")
         }
         if detectAgents {
+            isCheckingCompilationRecovery = true
             Task { @MainActor [weak self] in
+                await self?.recoverInterruptedCompilation()
                 await self?.probeAgentVersions()
                 await self?.scanLocalModels()
+            }
+        }
+    }
+
+    func recoverInterruptedCompilation() async {
+        isCheckingCompilationRecovery = true
+        let report = await projectCompiler.recoverInterruptedValidations()
+        compilationRecoveryIssues = report.issues
+        isCheckingCompilationRecovery = false
+        if !report.restoredFiles.isEmpty { executionLog("已恢复中断编译的原文：\(report.restoredFiles.count) 个文件") }
+        for issue in report.issues { executionLog("❌ 编译恢复需要处理：" + issue) }
+    }
+
+    private func recordCompilationRecoveryIssues(_ issues: [String]) {
+        // A later successful or cancelled result must not clear an unresolved
+        // journal. Only an explicit recovery pass may reopen the write gate.
+        for issue in issues where !compilationRecoveryIssues.contains(issue) {
+            compilationRecoveryIssues.append(issue)
+            executionLog("❌ 编译恢复需要处理：" + issue)
+        }
+    }
+
+    private func canModifyFiles() -> Bool {
+        guard !isRunning else { return false }
+        guard !isCheckingCompilationRecovery, compilationRecoveryIssues.isEmpty else {
+            log("⚠️ 请先完成中断编译的恢复，避免覆盖尚未恢复的原文件")
+            return false
+        }
+        return true
+    }
+
+    /// All file jobs share the same execution gate and cancellation handle.
+    private func startFileWork(title: String, work: @escaping @Sendable () throws -> SourceFileOperations.Report,
+                               completion: @escaping @MainActor (SourceFileOperations.Report) -> Void) {
+        guard canModifyFiles() else { return }
+        isRunning = true
+        currentStatusText = "当前状态：" + title
+        runTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { isRunning = false; runTask = nil }
+            let worker = Task.detached(priority: .userInitiated) { try work() }
+            do {
+                let result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                completion(result)
+                currentStatusText = result.cancelled ? "当前状态：已停止" : (result.failures == 0 ? "当前状态：已完成" : "当前状态：完成（有错误）")
+            } catch {
+                log("❌ \(title)：\(error.localizedDescription)")
+                currentStatusText = Task.isCancelled ? "当前状态：已停止" : "当前状态：操作失败"
             }
         }
     }
@@ -420,9 +486,35 @@ final class AppState {
     }
 
     func clearProgress() {
+        guard !isRunning else { log("请先停止任务，再清除进度"); return }
         progress = 0
         resumeProgress = false
-        log("混淆进度已清除")
+        progressCheckpointEpoch += 1
+        let root = !projectPath.isEmpty ? projectPath : (!flutterPath.isEmpty ? flutterPath : candidateSourceRoot)
+        let previous = progressClearTask
+        progressClearTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            do {
+                try await refactorProgressStore.clear(root: root)
+                log("混淆进度已清除")
+            } catch { log("无法清除混淆进度：\(error.localizedDescription)") }
+        }
+    }
+
+    /// Awaitable entry point also used by tests and callers that immediately
+    /// start another run. The next run awaits any pending UI clear operation.
+    func clearProgressCheckpoints(root: String) async {
+        guard !isRunning else { log("请先停止任务，再清除进度"); return }
+        await progressClearTask?.value
+        guard !isRunning else { log("请先停止任务，再清除进度"); return }
+        progressCheckpointEpoch += 1
+        progress = 0
+        resumeProgress = false
+        do {
+            try await refactorProgressStore.clear(root: root)
+            log("混淆进度已清除")
+        } catch { log("无法清除混淆进度：\(error.localizedDescription)") }
     }
 
     // MARK: - 高级设置 (blacklist)
@@ -639,7 +731,7 @@ final class AppState {
     }
 
     private func startRefactor(source: String, retryPaths: Set<String>?) {
-        guard !isRunning else { return }
+        guard canModifyFiles() else { return }
         clearExecutionLogs()
         let root = retryPaths != nil ? failedSourceRoot
             : (source == "flutter" ? flutterPath : (source == "incremental" ? rootForIncremental() : projectPath))
@@ -661,6 +753,10 @@ final class AppState {
         let rules = blacklistRules
         let skip = max(0, skipFiles)
         let incrementalNames = gitChanged.filter { gitSelectedFiles.contains($0) }
+        let refreshIncrementalSelection = source == "incremental" && retryPaths == nil &&
+            (gitRangeNeedsApply || gitForceRescan || gitScanContext != root + "\n" + gitBaseCommit)
+        let incrementalForce = gitForceRescan, incrementalBase = gitBaseCommit
+        let incrementalStart = gitStartIndex, incrementalEnd = gitEndIndex
         isRunning = true
         runningTargetSummary = "\(config.displayName) · \(config.targetDescription)"
         progress = 0
@@ -677,6 +773,30 @@ final class AppState {
                 runTask = nil
                 runningTargetSummary = nil
                 activeRunBuildSettings = nil
+            }
+            var selectedIncrementalNames = incrementalNames
+            if refreshIncrementalSelection {
+                var names = gitChanged
+                if incrementalForce || gitScanContext != root + "\n" + incrementalBase {
+                    names = Array(Set(await GitScanner.changedFiles(projectPath: root, baseCommit: incrementalBase))).sorted()
+                }
+                guard !Task.isCancelled else {
+                    currentStatusText = "当前状态：已停止"
+                    return
+                }
+                if incrementalStart >= 0, incrementalEnd >= incrementalStart, incrementalStart < names.count {
+                    selectedIncrementalNames = Array(names[incrementalStart...min(incrementalEnd, names.count - 1)])
+                    executionLog("开始前已应用索引范围 \(incrementalStart)...\(min(incrementalEnd, names.count - 1))：\(selectedIncrementalNames.count) 个文件")
+                } else {
+                    selectedIncrementalNames = []
+                    executionLog("⚠️ 索引范围无效，未选择文件（使用从 0 开始的闭区间）")
+                }
+                if rootForIncremental() == root, gitBaseCommit == incrementalBase {
+                    gitChanged = names
+                    gitScanContext = root + "\n" + incrementalBase
+                    gitSelectedFiles = Set(selectedIncrementalNames)
+                    if gitStartIndex == incrementalStart, gitEndIndex == incrementalEnd { gitRangeNeedsApply = false }
+                }
             }
             let scan = await Task.detached(priority: .userInitiated) {
                 if source == "flutter" { return FileScanner.scanDartFiles(root: root, blacklistRules: rules) }
@@ -695,7 +815,7 @@ final class AppState {
                     executionLog("以下失败文件不存在、不可处理或已被黑名单过滤，保留记录：\(unavailable.sorted().joined(separator: "、"))")
                 }
             } else if source == "incremental" {
-                let selected = Set(incrementalNames)
+                let selected = Set(selectedIncrementalNames)
                 files = scan.files.filter { selected.contains($0.relativePath) }
             } else {
                 files = Array(scan.files.dropFirst(skip))
@@ -758,7 +878,7 @@ final class AppState {
     }
 
     private enum RefactorFileOutcome: Sendable {
-        case success(code: String, detail: String)
+        case success(code: String, detail: String, sourceData: Data)
         case failure(String, FailedRefactorResult?)
         case cancelled
     }
@@ -771,6 +891,15 @@ final class AppState {
         delivery: RefactorRules.Delivery = .apiResponse,
         generate: @escaping @Sendable (SourceFileRef, String, String) async throws -> String
     ) async {
+        await progressClearTask?.value
+        guard !isCheckingCompilationRecovery, compilationRecoveryIssues.isEmpty else {
+            currentStatusText = "当前状态：编译恢复需要处理，已停止"
+            return
+        }
+        let checkpointEpoch = progressCheckpointEpoch
+        let shouldResume = resumeProgress
+        let runBlacklist = blacklistRules
+        let totalFiles = files.count
         let runBuildSettings = activeRunBuildSettings ?? buildSettings
         executionLog("正在分析公开接口与符号保护…")
         let excludedDirectories = unprotectedDirs
@@ -778,6 +907,45 @@ final class AppState {
             SymbolProtection.collect(root: root, unprotectedDirectories: excludedDirectories)
         }.value
         executionLog("已分析公开接口：\(protection.identifiers.count) 个受保护符号；启用注释清理、URL保护、语言专属重构规则和结果校验")
+        let checkpointContext: String?
+        do {
+            checkpointContext = try RefactorProgressStore.context(config: config, build: runBuildSettings,
+                blacklist: runBlacklist, unprotectedDirectories: excludedDirectories,
+                protection: protection, returnsSource: returnsSource, delivery: delivery)
+        } catch {
+            checkpointContext = nil
+            executionLog("无法建立进度上下文：\(error.localizedDescription)")
+        }
+        var pendingFiles: [SourceFileRef] = []
+        var resumed = 0
+        do {
+            if !shouldResume { try await refactorProgressStore.clear(root: root) }
+            for file in files {
+                try Task.checkCancellation()
+                if shouldResume, let checkpointContext,
+                   let source = try? Data(contentsOf: URL(fileURLWithPath: file.absolutePath)),
+                   let candidate = try await refactorProgressStore.candidate(root: root, context: checkpointContext,
+                        relativePath: file.relativePath, source: source) {
+                    try Task.checkCancellation()
+                    candidates[file.absolutePath] = candidate
+                    failedRefactorResults.removeValue(forKey: file.absolutePath)
+                    failedFiles.removeAll { $0 == file.relativePath }
+                    selectedFailedFiles.remove(file.relativePath)
+                    resumed += 1
+                    executionLog("\(file.relativePath)：已从校验通过的进度恢复候选，跳过模型请求")
+                } else { pendingFiles.append(file) }
+            }
+        } catch is CancellationError {
+            currentStatusText = "当前状态：已停止"
+            return
+        } catch {
+            // A damaged checkpoint must never prevent processing the real file.
+            executionLog("无法恢复进度，本次重新处理：\(error.localizedDescription)")
+            pendingFiles = files
+            resumed = 0
+        }
+        let files = pendingFiles
+        progress = totalFiles == 0 ? 0 : Double(resumed) / Double(totalFiles)
         let range = ConfutionConstants.concurrentLimitRange
         let configuredLimit = min(max(config.concurrentLimit, range.lowerBound), range.upperBound)
         // Each agent file has its own workspace, process and approval queue entry.
@@ -789,11 +957,12 @@ final class AppState {
             executionLog("GGUF 模型逐文件执行，避免重复加载模型；本机智能体与 HTTP 服务按配置并发")
         }
         var consecutiveFailures = 0
-        var done = 0
-        var succeeded = 0
+        var done = resumed
+        var succeeded = resumed
         var failed = 0
         var stoppedForFailures = false
         var stoppedForCancellation = false
+        var stoppedForRecovery = false
         await withTaskGroup(of: (SourceFileRef, RefactorFileOutcome).self) { group in
             var next = 0
             while next < min(limit, files.count) && !Task.isCancelled {
@@ -807,12 +976,45 @@ final class AppState {
                 next += 1
             }
             while let (file, outcome) = await group.next() {
+                // Recovery conflicts take precedence over cancellation, so the
+                // original-byte journal remains visible even after Stop.
+                if !compilationRecoveryIssues.isEmpty {
+                    if !stoppedForRecovery { executionLog("🛑 原始源码未能恢复，已停止生成并取消其余文件；请先处理编译恢复记录") }
+                    stoppedForRecovery = true
+                    group.cancelAll()
+                    if case .failure(let message, let retained) = outcome {
+                        if let retained { failedRefactorResults[file.absolutePath] = retained }
+                        if !failedFiles.contains(file.relativePath) { failedFiles.append(file.relativePath) }
+                        failed += 1
+                        done += 1
+                        executionLog("❌ \(file.relativePath) 处理失败：\(message)")
+                    }
+                    continue
+                }
                 if Task.isCancelled || stoppedForFailures {
                     group.cancelAll()
                     continue
                 }
                 switch outcome {
-                case .success(let code, let detail):
+                case .success(let code, let detail, let sourceData):
+                    if let checkpointContext, progressCheckpointEpoch == checkpointEpoch {
+                        do {
+                            try await refactorProgressStore.save(root: root, context: checkpointContext,
+                                relativePath: file.relativePath, source: sourceData, candidate: code)
+                        } catch {
+                            executionLog("\(file.relativePath)：候选已生成，但进度保存失败：\(error.localizedDescription)")
+                        }
+                    }
+                    if !compilationRecoveryIssues.isEmpty {
+                        stoppedForRecovery = true
+                        group.cancelAll()
+                        continue
+                    }
+                    if Task.isCancelled {
+                        stoppedForCancellation = true
+                        group.cancelAll()
+                        continue
+                    }
                     candidates[file.absolutePath] = code
                     failedRefactorResults.removeValue(forKey: file.absolutePath)
                     failedFiles.removeAll { $0 == file.relativePath }
@@ -845,8 +1047,8 @@ final class AppState {
                     return
                 }
                 done += 1
-                progress = files.isEmpty ? 0 : Double(done) / Double(files.count)
-                apiStatsText = "API使用统计：\(config.name) 已完成 \(done)/\(files.count)"
+                progress = totalFiles == 0 ? 0 : Double(done) / Double(totalFiles)
+                apiStatsText = "API使用统计：\(config.name) 已完成 \(done)/\(totalFiles)"
                 if !stoppedForFailures && next < files.count {
                     let file = files[next]
                     group.addTask {
@@ -859,10 +1061,12 @@ final class AppState {
                 }
             }
         }
-        apiStatsText = "API使用统计：\(config.name) 本次成功 \(succeeded)/\(files.count)，本次失败 \(failed)，待重试 \(failedFiles.count)"
-        if Task.isCancelled || stoppedForCancellation {
+        apiStatsText = "API使用统计：\(config.name) 本次成功 \(succeeded)/\(totalFiles)，本次失败 \(failed)，待重试 \(failedFiles.count)"
+        if stoppedForRecovery || !compilationRecoveryIssues.isEmpty {
+            currentStatusText = "当前状态：编译恢复需要处理，已停止"
+        } else if Task.isCancelled || stoppedForCancellation {
             currentStatusText = "当前状态：已停止"
-            executionLog("🛑 任务已取消：本次生成 \(succeeded) 个候选，未完成 \(files.count - done) 个文件；失败记录已保留")
+            executionLog("🛑 任务已取消：本次生成 \(succeeded) 个候选，未完成 \(totalFiles - done) 个文件；失败记录已保留")
         } else if stoppedForFailures {
             currentStatusText = "当前状态：连续失败，已停止"
         } else {
@@ -878,13 +1082,17 @@ final class AppState {
         runBuildSettings: BuildValidationSettings,
         generate: @escaping @Sendable (SourceFileRef, String, String) async throws -> String
     ) async -> RefactorFileOutcome {
-        guard !Task.isCancelled else { return .cancelled }
+        guard !Task.isCancelled, compilationRecoveryIssues.isEmpty else { return .cancelled }
         currentStatusText = "当前状态：处理 \(file.relativePath)"
         do {
             try Task.checkCancellation()
-            let text = try String(contentsOfFile: file.absolutePath, encoding: .utf8)
+            let sourceData = try Data(contentsOf: URL(fileURLWithPath: file.absolutePath))
+            guard let text = String(data: sourceData, encoding: .utf8) else {
+                throw APIClientError.other("源码不是 UTF-8 文本")
+            }
             let isDart = file.absolutePath.hasSuffix(".dart")
-            let withoutComments = isDart ? text : OriginalCommentProcessor.removeComments(text)
+            let withoutComments = isDart ? text : OriginalCommentProcessor.removeComments(text,
+                nestedBlockComments: file.absolutePath.hasSuffix(".swift"))
             var sensitive = OriginalSensitiveDataProcessor()
             let protectedCode = sensitive.protect(withoutComments, filePath: file.absolutePath)
             let limit = isDart ? ConfutionConstants.flutterMaxInputTokensDefault : config.maxInputTokens
@@ -921,7 +1129,13 @@ final class AppState {
             let restored = sensitive.restore(cleaned)
             currentStatusText = "当前状态：正在校验 \(file.relativePath)"
             executionLog("已收到模型结果，正在校验：\(file.relativePath)")
-            let check = await RefactorValidation.validate(code: restored, file: file, root: root, buildSettings: runBuildSettings)
+            let check = await RefactorValidation.validate(code: restored, file: file, root: root, buildSettings: runBuildSettings, compiler: projectCompiler)
+            recordCompilationRecoveryIssues(check.recoveryIssues)
+            guard check.recoveryIssues.isEmpty else {
+                // Keep the model response available without performing another
+                // filesystem write while the source journal is unresolved.
+                return .failure(check.detail, .init(code: restored, detail: check.detail, backupPath: nil))
+            }
             try Task.checkCancellation()
             guard check.accepted else {
                 var backupPath: String?
@@ -937,7 +1151,7 @@ final class AppState {
                 }
                 return .failure(detail, .init(code: restored, detail: detail, backupPath: backupPath))
             }
-            return .success(code: restored, detail: check.detail)
+            return .success(code: restored, detail: check.detail, sourceData: sourceData)
         } catch is CancellationError {
             return .cancelled
         } catch {
@@ -1089,7 +1303,7 @@ final class AppState {
 
     /// A successful preview is a snapshot, not permission to overwrite later edits.
     func applyReviewedCandidates(paths: Set<String>, expectedCandidates: [String: String], originals: [String: Data]) {
-        guard !isRunning, !paths.isEmpty else { return }
+        guard canModifyFiles(), !paths.isEmpty else { return }
         guard previewIsCurrent(paths: paths, expectedCandidates: expectedCandidates, originals: originals) else { return }
         let selected = expectedCandidates.filter { paths.contains($0.key) }
         let root = candidateSourceRoot.isEmpty ? projectPath : candidateSourceRoot
@@ -1103,10 +1317,11 @@ final class AppState {
         runTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { isRunning = false; runTask = nil }
-            let result = await ProjectCompilation.shared.validateCandidates(candidates: selected, root: root, settings: settings)
+            let result = await projectCompiler.validateCandidates(candidates: selected, root: root, settings: settings)
+            recordCompilationRecoveryIssues(result.recoveryIssues)
             candidateBuildStatus = result.detail
             executionLog(result.detail)
-            guard result.accepted, !Task.isCancelled else {
+            guard result.accepted, compilationRecoveryIssues.isEmpty, !Task.isCancelled else {
                 currentStatusText = "当前状态：未应用候选，请检查构建日志"
                 return
             }
@@ -1132,7 +1347,7 @@ final class AppState {
     }
 
     func validateCandidateBuild() {
-        guard !isRunning, !candidates.isEmpty else { return }
+        guard canModifyFiles(), !candidates.isEmpty else { return }
         let snapshot = candidates
         let root = candidateSourceRoot.isEmpty ? projectPath : candidateSourceRoot
         let settings = buildSettings
@@ -1141,14 +1356,15 @@ final class AppState {
         runTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { isRunning = false; runTask = nil }
-            let result = await ProjectCompilation.shared.validateCandidates(candidates: snapshot, root: root, settings: settings)
+            let result = await projectCompiler.validateCandidates(candidates: snapshot, root: root, settings: settings)
+            recordCompilationRecoveryIssues(result.recoveryIssues)
             candidateBuildStatus = result.detail
             executionLog(result.detail)
         }
     }
 
     func performCodeSwitch(root: String, entries: [CodeSwitchService.Entry], paths: Set<String>, direction: CodeSwitchService.Direction) {
-        guard !isRunning, !paths.isEmpty else { return }
+        guard canModifyFiles(), !paths.isEmpty else { return }
         isRunning = true
         currentStatusText = "当前状态：正在切换代码版本…"
         runTask = Task { @MainActor [weak self] in
@@ -1284,18 +1500,44 @@ final class AppState {
     // MARK: - 增量混淆 (Git)
 
     func scanGitChanges() {
-        let root = rootForIncremental()
-        guard !root.isEmpty else { log("⚠️ 请先在基础配置选择项目目录（增量页共用该目录）"); return }
-        let base = gitBaseCommit
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        Task { await loadGitChanges(applyRange: false, force: true) }
+    }
+
+    func processGitChanges() {
+        let force = gitForceRescan
+        Task { await loadGitChanges(applyRange: true, force: force) }
+    }
+
+    /// Paths are lexically sorted, and indices form a zero-based closed range.
+    /// Manual file selection after applying this range remains authoritative.
+    func loadGitChanges(applyRange: Bool, force: Bool) async {
+        let root = rootForIncremental(), base = gitBaseCommit
+        guard !root.isEmpty else { log("⚠️ 请先在基础配置选择项目目录"); return }
+        guard !isRunning else { log("⚠️ 正在处理文件，请完成后再更改变更选择"); return }
+        let context = root + "\n" + base
+        let generation = UUID()
+        gitScanGeneration = generation
+        let start = gitStartIndex, end = gitEndIndex
+        if force || gitScanContext != context {
             let names = await GitScanner.changedFiles(projectPath: root, baseCommit: base)
-            gitChanged = names
-            gitSelectedFiles = Set(names)
-            gitSelected = names.first
-            log("Git 扫描完成：\(names.count) 个变更文件")
-            if let first = names.first { await selectGitFile(first) }
+            guard generation == gitScanGeneration, rootForIncremental() == root, gitBaseCommit == base, !isRunning else { return }
+            gitChanged = Array(Set(names)).sorted()
+            gitScanContext = context
+            log("Git 扫描完成：\(gitChanged.count) 个变更文件")
         }
+        if applyRange {
+            guard start >= 0, end >= start, start < gitChanged.count else {
+                gitSelectedFiles = []; gitSelected = nil; gitDiffText = "索引范围无效，未选择文件"
+                log("⚠️ 索引范围无效；请使用从 0 开始的闭区间")
+                return
+            }
+            gitSelectedFiles = Set(gitChanged[start...min(end, gitChanged.count - 1)])
+            if gitStartIndex == start, gitEndIndex == end { gitRangeNeedsApply = false }
+            log("已应用索引范围 \(start)...\(min(end, gitChanged.count - 1))：选中 \(gitSelectedFiles.count) 个文件")
+        } else { gitSelectedFiles = Set(gitChanged) }
+        gitSelected = gitChanged.first { gitSelectedFiles.contains($0) }
+        if let first = gitSelected { await selectGitFile(first) }
+        else { gitDiffText = "没有可预览的变更文件" }
     }
 
     func selectGitFile(_ file: String) async {
@@ -1357,15 +1599,23 @@ final class AppState {
     }
 
     func executePodRename() {
+        guard canModifyFiles() else { return }
         let targets = pods.filter { $0.type == "本地" && $0.selected && $0.newName != $0.name && !$0.newName.isEmpty }
-        guard !targets.isEmpty else { log("⚠️ 没有待重命名的 Pod（请勾选并填写新名称，可先点智能生成名称）"); return }
-        do {
-            let result = try PodRenameRules.execute(root: podProjectPath, pods: pods)
-            for message in result.logs { log(message) }
-            log("✅ 本地Pod重命名完成：\(result.renamedPods)个Pod，更新\(result.changedFiles.count)个文件")
-            scanPods()
-        } catch {
-            log("❌ Pod重命名未完成：\(error.localizedDescription)")
+        guard !targets.isEmpty else { log("⚠️ 没有待重命名的 Pod（请勾选并填写新名称）"); return }
+        let root = podProjectPath, snapshot = pods
+        startFileWork(title: "Pod 重命名", work: {
+            try Task.checkCancellation()
+            // PodRenameRules owns its full backup and rollback transaction.
+            let result = try PodRenameRules.execute(root: root, pods: snapshot)
+            var report = SourceFileOperations.Report()
+            report.changed = result.changedFiles.count
+            report.messages = result.logs
+            report.append("✅ 本地 Pod 重命名完成：\(result.renamedPods) 个 Pod，更新 \(result.changedFiles.count) 个文件")
+            return report
+        }) { [weak self] report in
+            guard let self else { return }
+            for message in report.messages { log(message) }
+            if podProjectPath == root { scanPods() }
         }
     }
 
@@ -1378,23 +1628,32 @@ final class AppState {
     }
 
     func scanSwiftClasses() {
-        guard !swiftPath.isEmpty else { log("⚠️ 请先选择项目目录"); return }
-        let root = swiftPath
-        let rules = blacklistRules
-        Task { @MainActor [weak self] in
+        guard !swiftPath.isEmpty, canModifyFiles() else { log("⚠️ 请先选择目录并等待当前任务完成"); return }
+        let root = swiftPath, rules = blacklistRules
+        isRunning = true
+        runTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let scan = FileScanner.scanSourceFiles(root: root, blacklistRules: rules)
-            let swiftFiles = scan.files.filter { $0.absolutePath.hasSuffix(".swift") }
-            let result = await SwiftClassScanner.extractClasses(
-                in: swiftFiles, minLength: ConfutionConstants.swiftMinClassNameLength)
-            swiftClasses = result.classes
-            swiftStatusText = "已检测到 \(result.classes.count) 个类"
-            log("Swift 类扫描完成：\(result.classes.count) 个类（非系统类过滤在生成映射时进行）")
-            if result.usedFallback {
-                log("未找到 sourcekitten，无法按原版规则提取类型；请先安装 SourceKitten 后重试")
-                swiftLogText += "\n未找到 sourcekitten，未提取或猜测 class/struct 名称。"
+            defer { isRunning = false; runTask = nil }
+            let worker = Task.detached(priority: .userInitiated) {
+                let scan = FileScanner.scanSourceFiles(root: root, blacklistRules: rules)
+                try Task.checkCancellation()
+                let files = scan.files.filter { $0.absolutePath.hasSuffix(".swift") }
+                let result = await SwiftClassScanner.extractClasses(in: files, minLength: ConfutionConstants.swiftMinClassNameLength)
+                try Task.checkCancellation()
+                return result
             }
-            swiftLogText += "\n扫描完成：共发现 \(result.classes.count) 个 Swift 类。"
+            do {
+                let result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                guard swiftPath == root else { return }
+                swiftClasses = result.classes
+                swiftMapping = []
+                swiftStatusText = "已检测到 \(result.classes.count) 个类"
+                if result.usedFallback {
+                    log("未找到 SourceKitten，未猜测 class/struct 名称；请安装后重试")
+                }
+                swiftLogText = RecentLogText.tail(swiftLogText + "\n扫描完成：共发现 \(result.classes.count) 个 Swift 类。")
+                log(swiftStatusText)
+            } catch { log(Task.isCancelled ? "🛑 已停止 Swift 类扫描" : "❌ 扫描失败：" + error.localizedDescription) }
         }
     }
 
@@ -1432,30 +1691,16 @@ final class AppState {
 
     func applySwiftRename() {
         guard !swiftMapping.isEmpty else { log("⚠️ 请先扫描并生成映射"); return }
-        var changed = 0
-        for file in scannedSwiftFilesForRename() {
-            guard var text = try? String(contentsOfFile: file.absolutePath, encoding: .utf8) else { continue }
-            let before = text
-            text = SwiftRenameRules.replaceClassNames(in: text,
-                mapping: Dictionary(swiftMapping.map { ($0.oldName, $0.newName) }, uniquingKeysWith: { first, _ in first }))
-            if text != before {
-                do {
-                    try FileScanner.writeWithBackup(text, to: file.absolutePath)
-                    changed += 1
-                } catch { log("❌ \(file.relativePath)：\(error.localizedDescription)") }
-            }
-        }
-        log("✅ Swift 类重命名已应用到 \(changed) 个文件（已备份原文件）")
-    }
-
-    private func scannedSwiftFilesForRename() -> [SourceFileRef] {
         let root = swiftPath.isEmpty ? projectPath : swiftPath
-        guard !root.isEmpty else { return [] }
-        return FileScanner.scanFiles(root: root, blacklistRules: blacklistRules,
-            extensions: [".swift", ".m", ".mm", ".h"]).files.filter { file in
-                file.absolutePath.hasSuffix(".swift") ||
-                !file.relativePath.split(separator: "/").contains(where: { ["Pods", "DerivedData", ".build", "build"].contains(String($0)) })
-            }
+        guard !root.isEmpty else { log("⚠️ 请先选择项目目录"); return }
+        let mappings = swiftMapping, rules = blacklistRules
+        startFileWork(title: "Swift 类重命名", work: {
+            SourceFileOperations.rename(root: root, rules: rules, mappings: mappings, swift: true)
+        }) { [weak self] report in
+            guard let self else { return }
+            for message in report.messages { log(message) }
+            log("\(report.cancelled ? "🛑 已停止" : (report.failures == 0 ? "✅ 完成" : "⚠️ 部分未完成"))：Swift 类重命名写入 \(report.changed) 个文件，错误 \(report.failures) 个；原文已备份")
+        }
     }
 
     // MARK: - OC 方法名混淆
@@ -1467,63 +1712,69 @@ final class AppState {
     }
 
     func scanOCMethods() {
-        guard !ocPath.isEmpty else { log("⚠️ 请先选择项目目录"); return }
-        let root = ocPath
-        let prefixes = ocFilterPrefixesText
-            .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        Task { @MainActor [weak self] in
+        guard !ocPath.isEmpty, !isRunning else { log("⚠️ 请先选择目录并等待当前任务完成"); return }
+        let root = ocPath, rules = blacklistRules
+        let prefixes = ocFilterPrefixesText.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        startFileWork(title: "扫描 OC 方法", work: {
+            var report = SourceFileOperations.Report()
+            let files = FileScanner.scanFiles(root: root, blacklistRules: rules, extensions: ConfutionConstants.ocMethodSourceExtensions).files
+            let sources = files.compactMap { file in
+                (try? String(contentsOfFile: file.absolutePath, encoding: .utf8)).map { (text: $0, filePath: file.absolutePath) }
+            }
+            try Task.checkCancellation()
+            let protected = MethodRenameRules.protectedMethods(in: sources)
+            report.preview = OCMethodScanner.extractMethodNames(files: files, filterPrefixes: prefixes).filter { !protected.contains($0) }.joined(separator: "\n")
+            return report
+        }) { [weak self] report in
             guard let self else { return }
-            let files = FileScanner.scanFiles(root: root, blacklistRules: blacklistRules,
-                extensions: ConfutionConstants.ocMethodSourceExtensions).files
-            let protected = MethodRenameRules.protectedMethods(in: methodSources(files))
-            ocMethods = OCMethodScanner.extractMethodNames(files: files, filterPrefixes: prefixes).filter { !protected.contains($0) }
-            log("OC 方法扫描完成：\(ocMethods.count) 个方法名（已按过滤前缀排除）")
+            ocMethods = report.preview.split(separator: "\n").map(String.init)
+            ocMapping = []
+            log("OC 方法扫描完成：\(ocMethods.count) 个方法名")
         }
     }
 
     func generateOCMapping() {
         let root = ocPath.isEmpty ? projectPath : ocPath
-        let files = FileScanner.scanFiles(root: root, blacklistRules: blacklistRules,
-            extensions: ConfutionConstants.ocMethodSourceExtensions).files
-        let protected = MethodRenameRules.protectedMethods(in: methodSources(files))
-        ocMapping = ocMethods.filter { !protected.contains($0) }.enumerated().map { idx, name in
-            NameMapping(oldName: name, newName: "\(ocPrefix)\(10000 + idx)")
-        }
-        if !ocMappingText.isEmpty {
+        let rules = blacklistRules, methods = ocMethods, prefix = ocPrefix, output = ocMappingText
+        startFileWork(title: "生成 OC 映射", work: {
+            let files = FileScanner.scanFiles(root: root, blacklistRules: rules, extensions: ConfutionConstants.ocMethodSourceExtensions).files
+            let sources = files.compactMap { file in
+                (try? String(contentsOfFile: file.absolutePath, encoding: .utf8)).map { (text: $0, filePath: file.absolutePath) }
+            }
+            try Task.checkCancellation()
+            let protected = MethodRenameRules.protectedMethods(in: sources)
+            var report = SourceFileOperations.Report()
+            report.preview = methods.filter { !protected.contains($0) }.joined(separator: "\n")
+            return report
+        }) { [weak self] report in
+            guard let self else { return }
+            ocMapping = report.preview.split(separator: "\n").enumerated().map { idx, name in
+                NameMapping(oldName: String(name), newName: "\(prefix)\(10000 + idx)")
+            }
             let text = ocMapping.map { "\($0.oldName)=\($0.newName)" }.joined(separator: "\n")
-            try? text.write(toFile: ocMappingText, atomically: true, encoding: .utf8)
+            log("已生成 \(ocMapping.count) 条 OC 方法映射")
+            if !output.isEmpty {
+                Task {
+                    do {
+                        try await Task.detached { try Data(text.utf8).write(to: URL(fileURLWithPath: output), options: .atomic) }.value
+                        log("✅ OC 映射已导出：" + output)
+                    } catch { log("❌ OC 映射导出失败：" + error.localizedDescription) }
+                }
+            }
         }
-        log("已生成 \(ocMapping.count) 条 OC 方法映射")
     }
 
     func applyOCMapping(mappings: [NameMapping]) {
         let root = ocPath.isEmpty ? projectPath : ocPath
-        guard !root.isEmpty else { log("⚠️ 请先选择项目目录"); return }
-        var changed = 0
-        let files = FileScanner.scanFiles(root: root, blacklistRules: blacklistRules,
-            extensions: ConfutionConstants.ocMethodSourceExtensions).files
-        let protected = MethodRenameRules.protectedMethods(in: methodSources(files))
-        let safeMappings = mappings.filter { !protected.contains($0.oldName) }
-        if safeMappings.count < mappings.count { log("已排除 \(mappings.count - safeMappings.count) 个属性或界面绑定方法") }
-        for file in files {
-            guard var text = try? String(contentsOfFile: file.absolutePath, encoding: .utf8) else { continue }
-            let before = text
-            for map in safeMappings {
-                text = MethodRenameRules.safeReplace(in: text, original: map.oldName, replacement: map.newName, filePath: file.absolutePath)
-            }
-            if text != before {
-                do {
-                    try FileScanner.writeWithBackup(text, to: file.absolutePath)
-                    changed += 1
-                } catch { log("❌ \(file.relativePath)：\(error.localizedDescription)") }
-            }
-        }
-        log("✅ 已安全混淆 \(changed) 个文件（映射可用于回滚）")
-    }
-
-    private func methodSources(_ files: [SourceFileRef]) -> [(text: String, filePath: String)] {
-        files.compactMap { file in
-            (try? String(contentsOfFile: file.absolutePath, encoding: .utf8)).map { ($0, file.absolutePath) }
+        guard !root.isEmpty, !mappings.isEmpty else { log("⚠️ 请先选择目录并生成映射"); return }
+        let rules = blacklistRules
+        startFileWork(title: "OC 方法替换", work: {
+            SourceFileOperations.rename(root: root, rules: rules, mappings: mappings, swift: false)
+        }) { [weak self] report in
+            guard let self else { return }
+            for message in report.messages { log(message) }
+            log("\(report.cancelled ? "🛑 已停止" : (report.failures == 0 ? "✅ 完成" : "⚠️ 部分未完成"))：OC 方法替换写入 \(report.changed) 个文件，错误 \(report.failures) 个")
         }
     }
 
@@ -1531,14 +1782,14 @@ final class AppState {
         let reversed = ocMapping.map { NameMapping(oldName: $0.newName, newName: $0.oldName) }
         guard !reversed.isEmpty else { log("⚠️ 没有可回滚的映射"); return }
         applyOCMapping(mappings: reversed)
-        log("↩️ OC 方法名已回滚")
     }
 
     // MARK: - 代码注入
 
     func injectStopNote() {
-        injectionLogText += "\n🛑 已停止注入（注入为一次性写回，正在执行的操作会先完成当前文件）"
-        log("代码注入：已请求停止")
+        guard isRunning else { return }
+        injectionLogText = RecentLogText.tail(injectionLogText + "\n🛑 已请求停止注入；当前文件安全提交后停止，不再处理后续文件")
+        stopRun()
     }
 
     func browseInjectionProject() {
@@ -1547,42 +1798,24 @@ final class AppState {
     }
 
     func runInjection() {
-        guard !injectionPath.isEmpty else { log("⚠️ 请先选择项目目录"); injectionLogText += "\n⚠️ 请先选择项目目录"; return }
-        let settings = CodeInjector.Settings(
-            ratio: injRatio, complexity: injComplexity, position: injPosition,
+        guard !injectionPath.isEmpty else { log("⚠️ 请先选择项目目录"); return }
+        guard injProcessObjC else {
+            injectionLogText = RecentLogText.tail(injectionLogText + "\n未选择 Objective-C，未修改文件；当前未提供 Swift 注入")
+            return
+        }
+        let settings = CodeInjector.Settings(ratio: injRatio, complexity: injComplexity, position: injPosition,
             deadCode: injDeadCode, flatten: injFlatten, randomized: injRandomized,
             filterPatterns: injFilterText.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
-        let root = injectionPath
-        Task { @MainActor [weak self] in
+        let root = injectionPath, rules = blacklistRules
+        startFileWork(title: "代码注入", work: {
+            SourceFileOperations.inject(root: root, rules: rules, settings: settings)
+        }) { [weak self] report in
             guard let self else { return }
-            let files = FileScanner.scanSourceFiles(root: root, blacklistRules: blacklistRules).files
-                .filter { $0.absolutePath.hasSuffix(".m") || $0.absolutePath.hasSuffix(".mm") }
-            var totalMethods = 0
-            var totalInjected = 0
-            var firstPreview = ""
-            for file in files {
-                guard let text = try? String(contentsOfFile: file.absolutePath, encoding: .utf8) else { continue }
-                let (newText, injected, total) = CodeInjector.inject(into: text, settings: settings, seed: 42)
-                totalMethods += total
-                totalInjected += injected
-                if injected > 0 {
-                    FileScanner.backupFile(atPath: file.absolutePath)
-                    try? newText.write(toFile: file.absolutePath, atomically: true, encoding: .utf8)
-                    injectionLogText += "\n已注入 \(file.relativePath)：\(injected)/\(total) 个方法"
-                    if firstPreview.isEmpty {
-                        // Show a window of the injected region for preview
-                        if let range = newText.range(of: "/* cf_") ?? newText.range(of: "cfq_") ?? newText.range(of: "cfm_") ?? newText.range(of: "cfx_") {
-                            let start = newText.index(range.lowerBound, offsetBy: -60, limitedBy: newText.startIndex) ?? newText.startIndex
-                            let end = newText.index(range.lowerBound, offsetBy: 320, limitedBy: newText.endIndex) ?? newText.endIndex
-                            firstPreview = String(newText[start..<end])
-                        }
-                    }
-                }
-            }
-            injectionStatsText = "方法总数：\(totalMethods)\n注入方法：\(totalInjected)\n注入比率：\(injRatio)%\n混淆复杂度：\(injComplexity)\n注入位置：\(injPosition)"
-            injectionPreviewText = firstPreview.isEmpty ? "本次没有方法被注入（请检查过滤正则或比率设置）" : firstPreview
-            injectionLogText += "\n✅ 注入完成：共 \(totalInjected) 处，涉及 \(files.count) 个文件（已备份原文件）"
-            log("代码注入完成：\(totalInjected) 处")
+            injectionStatsText = "方法总数：\(report.methods)\n注入方法：\(report.injected)\n注入比率：\(settings.ratio)%\n混淆复杂度：\(settings.complexity)\n注入位置：\(settings.position)"
+            injectionPreviewText = report.preview.isEmpty ? "本次未写入注入结果" : report.preview
+            let summary = report.cancelled ? "🛑 已停止注入" : (report.failures == 0 ? "✅ 注入完成" : "⚠️ 注入部分失败")
+            injectionLogText = RecentLogText.tail(injectionLogText + "\n" + report.messages.joined(separator: "\n") + "\n\(summary)：共 \(report.injected) 处，写入 \(report.changed) 个文件，错误 \(report.failures) 个")
+            log("\(summary)：成功写入 \(report.changed) 个文件，错误 \(report.failures) 个")
         }
     }
 
@@ -1599,7 +1832,7 @@ final class AppState {
             guard let self else { return }
             let found = await Task.detached(priority: .userInitiated) { FileScanner.scanCarriers(root: dir) }.value
             stegoCarriers = found
-            stegoLogText += "\n扫描完成：发现 \(found.count) 个候选载体（风险级为 xcassets 中的 PNG/JPG 或图片类文件）"
+            stegoLogText += "\n扫描完成：发现 \(found.count) 个候选载体（DAT/BIN 可选为安全；媒体追加可能影响加载，JSON/PLIST/Lottie/SVGA 不支持写入）"
             log("隐写载体扫描完成：\(found.count) 个")
         }
     }
@@ -1614,76 +1847,55 @@ final class AppState {
     }
 
     func embedStego() {
-        guard !stegoSourcePath.isEmpty else { log("⚠️ 请先选择要隐写的文件"); return }
-        let carriers = stegoCarriers.filter { $0.selected }.map { $0.absolutePath }
+        guard canModifyFiles(), !stegoSourcePath.isEmpty else { return }
+        let carriers = stegoCarriers.filter { $0.selected }.map(\.absolutePath)
         guard !carriers.isEmpty else { log("⚠️ 请先扫描并勾选至少一个载体"); return }
-        let key = ensureStegoKey()
-        do {
-            let prepared = try StegoCore.preparePayload(
-                sourcePath: stegoSourcePath, key: stegoKey.isEmpty ? key : stegoKey,
-                compress: stegoCompress, encrypt: stegoEncrypt)
-            let chunks = StegoCore.splitData(prepared.data, chunkSize: stegoChunkSize)
-            let allocation = StegoCore.allocate(chunks: chunks, to: carriers)
-            var written = 0
-            for (carrier, carrierChunks) in allocation where !carrierChunks.isEmpty {
-                let payload = StegoCore.carrierPayload(totalChunks: chunks.count, chunks: carrierChunks)
-                var original = (try? Data(contentsOf: URL(fileURLWithPath: carrier))) ?? Data()
-                original.append(payload)
-                try original.write(to: URL(fileURLWithPath: carrier))
-                written += 1
-                stegoLogText += "\n已写入载体 \(URL(fileURLWithPath: carrier).lastPathComponent)：\(carrierChunks.count) 个分片"
+        let key = ensureStegoKey(), source = stegoSourcePath
+        let compress = stegoCompress, encrypt = stegoEncrypt, size = stegoChunkSize
+        isRunning = true
+        runTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { isRunning = false; runTask = nil }
+            let worker = Task.detached(priority: .userInitiated) {
+                try StegoFileOperations.embed(source: source, carriers: carriers, key: key, compress: compress, encrypt: encrypt, chunkSize: size)
             }
-            // Manifest in the original's shape: {"magic":"STEG_V2", ...}
-            let manifest: [String: Any] = [
-                "magic": "STEG_V2",
-                "created": ISO8601DateFormatter().string(from: Date()),
-                "compressed": stegoCompress,
-                "encrypted": stegoEncrypt,
-                "sha256": prepared.sha256,
-                "originalSize": prepared.originalSize,
-                "chunkSize": stegoChunkSize,
-                "carriers": carriers,
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]),
-               let dirURL = URL(string: "file://" + ((stegoSourcePath as NSString).deletingLastPathComponent)) {
-                try? data.write(to: dirURL.appendingPathComponent("steg-manifest.json"))
+            do {
+                let result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                let used = Set(result.manifest.carriers)
+                for index in stegoCarriers.indices { stegoCarriers[index].selected = used.contains(stegoCarriers[index].absolutePath) }
+                stegoResultText = "隐写完成\n源文件 SHA-256：\(result.manifest.sha256)\n原始大小：\(result.manifest.originalSize) 字节\n分片数：\(result.manifest.totalChunks)\n已写入载体：\(result.manifest.carriers.count) 个\n清单：\(result.manifestPaths.joined(separator: "、"))\n原文备份：\(result.backupDirectory)"
+                log("✅ 数据隐写完成：载体原文已备份，清单已保存")
+            } catch {
+                stegoResultText = "未完成隐写：" + error.localizedDescription
+                stegoLogText = RecentLogText.tail(stegoLogText + "\n❌ " + stegoResultText)
+                log("❌ " + stegoResultText)
             }
-            stegoResultText = "隐写完成\n源文件 SHA-256：\(prepared.sha256)\n原始大小：\(prepared.originalSize) 字节\n分片数：\(chunks.count)（每片 \(stegoChunkSize) 字节）\n已写入载体：\(written) 个（均匀轮询分配）\n清单：steg-manifest.json（写入源文件同目录）"
-            log("✅ 数据隐写完成：\(chunks.count) 个分片写入 \(written) 个载体")
-        } catch {
-            stegoLogText += "\n❌ 隐写失败：\(error.localizedDescription)"
-            log("❌ 数据隐写失败：\(error.localizedDescription)")
         }
     }
 
     func extractStego() {
-        let candidates = stegoCarriers.filter { $0.selected }.map { $0.absolutePath }
-        let targets = candidates.isEmpty ? stegoCarriers.map { $0.absolutePath } : candidates
-        guard !targets.isEmpty else { log("⚠️ 请先扫描载体目录并勾选载体"); return }
-        var allChunks: [(id: Int, data: Data)] = []
-        var keyUsed = stegoKey
-        do {
-            for carrier in targets {
-                let data = try Data(contentsOf: URL(fileURLWithPath: carrier))
-                let extracted = try StegoCore.extractChunks(from: data)
-                allChunks.append(contentsOf: extracted.chunks)
-                stegoLogText += "\n从 \(URL(fileURLWithPath: carrier).lastPathComponent) 读到 \(extracted.chunks.count) 个分片（声明总数 \(extracted.total)）"
+        guard canModifyFiles() else { return }
+        let selected = stegoCarriers.filter { $0.selected }.map(\.absolutePath)
+        let paths = selected.isEmpty ? stegoCarriers.map(\.absolutePath) : selected
+        guard !paths.isEmpty else { log("⚠️ 请先选择载体"); return }
+        let source = stegoSourcePath, key = stegoKey
+        isRunning = true
+        runTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { isRunning = false; runTask = nil }
+            let worker = Task.detached(priority: .userInitiated) {
+                try StegoFileOperations.extract(carriers: paths, source: source, key: key)
             }
-            if keyUsed.isEmpty { keyUsed = "" }
-            let restored = try StegoCore.reassemble(
-                chunks: allChunks, key: keyUsed,
-                decompress: stegoCompress, decrypt: stegoEncrypt)
-            let outPath = targets.first.map {
-                (($0 as NSString).deletingLastPathComponent as NSString)
-                    .appendingPathComponent("restored-" + URL(fileURLWithPath: stegoSourcePath.isEmpty ? $0 : stegoSourcePath).lastPathComponent)
-            } ?? "/tmp/restored"
-            try restored.write(to: URL(fileURLWithPath: outPath))
-            stegoResultText = "提取完成\n还原文件：\(outPath)\n大小：\(restored.count) 字节\nSHA-256：\(StegoCore.sha256Hex(of: restored))"
-            stegoLogText += "\n✅ 还原完成：\(outPath)"
-            log("✅ 隐写数据提取完成")
-        } catch {
-            stegoLogText += "\n❌ 提取失败：\(error.localizedDescription)（如开启加密，请填写写入时使用的密钥）"
-            log("❌ 数据提取失败：\(error.localizedDescription)")
+            do {
+                let result = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                stegoResultText = "提取完成\n还原文件：\(result.path)\n大小：\(result.count) 字节\nSHA-256：\(result.sha256)"
+                stegoLogText = RecentLogText.tail(stegoLogText + "\n✅ CRC、分片及原文摘要校验通过，" + stegoResultText)
+                log("✅ 隐写数据提取完成（清单校验通过）")
+            } catch {
+                stegoResultText = "未完成提取：" + error.localizedDescription
+                stegoLogText = RecentLogText.tail(stegoLogText + "\n❌ " + stegoResultText)
+                log("❌ " + stegoResultText)
+            }
         }
     }
 

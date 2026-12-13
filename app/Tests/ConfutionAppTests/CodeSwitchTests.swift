@@ -193,3 +193,16 @@ func codeSwitchUsesAppliedVersionChainAndPreservesLegacyHistory(reversed: Bool, 
     #expect(try fixture.read("A.swift.bak") == "legacy")
     #expect(try fixture.read("A.swift.confution-bak") == "new active backup")
 }
+
+@Test func codeSwitchNeverScansOrRotatesRecoverySnapshots() throws {
+    let fixture = try SwitchFixture(); defer { fixture.remove() }
+    let relative = ".confution-backups/pod-rename-example/source-0"
+    try fixture.write(relative + "/Feature.swift", "snapshot")
+    try fixture.write(relative + "/Feature.swift.confution-bak", "older")
+    #expect(try CodeSwitchService.scan(root: fixture.root.path).isEmpty)
+    #expect(throws: (any Error).self) {
+        try CodeSwitchService.scan(root: fixture.root.appendingPathComponent(relative).path)
+    }
+    #expect(try fixture.read(relative + "/Feature.swift") == "snapshot")
+    #expect(try fixture.read(relative + "/Feature.swift.confution-bak") == "older")
+}

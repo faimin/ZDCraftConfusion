@@ -33,7 +33,7 @@ private func makeTempDir() throws -> URL {
     }
 
     // carrier payload format: marker + BE32 total + BE16 count + entries + CRC32
-    let payload = StegoCore.carrierPayload(totalChunks: chunks.count, chunks: chunks)
+    let payload = try StegoCore.carrierPayload(totalChunks: chunks.count, chunks: chunks)
     let payloadBytes = [UInt8](payload)
     #expect(Array(payloadBytes[0..<8]) == ConfutionConstants.stegoMarker)
     #expect(Int(StegoCore.readBE32(payloadBytes, at: 8)) == chunks.count)

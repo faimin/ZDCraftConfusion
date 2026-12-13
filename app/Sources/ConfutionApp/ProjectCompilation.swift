@@ -7,6 +7,33 @@ actor ProjectCompilation {
     static let shared = ProjectCompilation()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let journalStore: CompilationJournalStore
+    private var recoveryIssues: [String] = []
+
+    init(journalRoot: URL? = nil) {
+        journalStore = .init(root: journalRoot ?? CompilationJournalStore.defaultRoot)
+    }
+
+    /// Run on startup before offering validation. Conflicts keep their original
+    /// bytes and paths in the journal and must be surfaced to the user.
+    func recoverInterruptedValidations() async -> CompilationRecoveryReport {
+        await acquire()
+        defer { release() }
+        let report = journalStore.recover()
+        recoveryIssues = report.issues
+        return report
+    }
+
+    private func recoveryFailure(detail: String, report: CompilationRecoveryReport) -> RefactorValidation.Result {
+        if report.hasUnresolvedIssues { recoveryIssues = report.issues }
+        return .init(accepted: false, detail: detail, recoveryIssues: recoveryIssues)
+    }
+
+    private var blockedByRecovery: RefactorValidation.Result? {
+        guard !recoveryIssues.isEmpty else { return nil }
+        return .init(accepted: false, detail: "存在未解决的编译恢复记录，请先恢复或处理冲突：" + recoveryIssues.joined(separator: "；"),
+            recoveryIssues: recoveryIssues)
+    }
 
     private func acquire() async {
         if busy { await withCheckedContinuation { waiters.append($0) } }
@@ -32,6 +59,7 @@ actor ProjectCompilation {
     func validateDart(code: String, file: SourceFileRef, root: String, executable: String? = nil) async -> RefactorValidation.Result {
         await acquire()
         defer { release() }
+        if let blockedByRecovery { return blockedByRecovery }
         guard !Task.isCancelled else { return .init(accepted: false, detail: "Dart校验已取消") }
         guard let binary = executable ?? ProcessRunner.which("dart") else {
             return .init(accepted: true, detail: "未找到dart命令，按原版规则跳过分析；未验证Dart工程")
@@ -39,27 +67,27 @@ actor ProjectCompilation {
         let source = URL(fileURLWithPath: file.absolutePath).standardizedFileURL.resolvingSymlinksInPath()
         let rootURL = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath()
         guard source.path.hasPrefix(rootURL.path + "/") else { return .init(accepted: false, detail: "校验文件不在项目目录内") }
-        let original: Data
+        let transaction: CompilationTransaction
         do {
-            original = try Data(contentsOf: source)
-            try Data(code.utf8).write(to: source, options: .atomic)
-        } catch { return .init(accepted: false, detail: "无法暂存Dart代码：\(error.localizedDescription)") }
+            transaction = try journalStore.prepare(snapshots: [
+                .init(source: source, original: try Data(contentsOf: source), candidate: Data(code.utf8))
+            ])
+        } catch {
+            return recoveryFailure(detail: "无法暂存Dart代码：\(error.localizedDescription)", report: journalStore.recover())
+        }
+        do { try transaction.stage() }
+        catch {
+            let restoration = transaction.restore()
+            return recoveryFailure(detail: "无法暂存Dart代码：\(error.localizedDescription)；" + restoration.issues.joined(separator: "；"), report: restoration)
+        }
         let result = await ProcessRunner.run(executable: binary, arguments: ["analyze", source.path],
             workingDirectory: root, environment: ProcessRunner.augmentedEnvironment(), timeoutSeconds: 60)
-        do { try restore(original, candidate: code, source: source) }
-        catch { return .init(accepted: false, detail: error.localizedDescription) }
+        let restoration = transaction.restore()
+        guard !restoration.hasUnresolvedIssues else {
+            return recoveryFailure(detail: restoration.issues.joined(separator: "；"), report: restoration)
+        }
         return .init(accepted: result.status == 0 && !Task.isCancelled,
             detail: result.status == 0 ? "Dart分析通过" : "Dart分析失败：\((result.stdout + result.stderr).prefix(1000))")
-    }
-
-    private func restore(_ original: Data, candidate: String, source: URL) throws {
-        // A user may edit the project while its build runs. Do not overwrite
-        // an unrelated concurrent edit when restoring the validation snapshot.
-        let current = try Data(contentsOf: source)
-        guard current == Data(candidate.utf8) || current == original else {
-            throw APIClientError.other("校验期间文件被其他程序修改，已保留外部修改，请重新生成候选")
-        }
-        try original.write(to: source, options: .atomic)
     }
 
     /// Automatic discovery first checks the selected directory, then its
@@ -263,14 +291,14 @@ actor ProjectCompilation {
     /// all originals. This is also used for single-file generation checks.
     func validateCandidates(candidates: [String: String], root: String,
                             settings: BuildValidationSettings = .init(), executable: String? = nil) async -> RefactorValidation.Result {
+        await acquire()
+        defer { release() }
+        if let blockedByRecovery { return blockedByRecovery }
         guard !Task.isCancelled else { return .init(accepted: false, detail: "编译校验已取消") }
         guard !candidates.isEmpty else { return .init(accepted: false, detail: "没有可编译验证的候选") }
         guard settings.performsBuildValidation else {
             return .init(accepted: true, detail: "完整编译验证已关闭：未查找工程或执行构建；结果未验证完整构建")
         }
-        await acquire()
-        defer { release() }
-        guard !Task.isCancelled else { return .init(accepted: false, detail: "编译校验已取消") }
         let rootURL = Self.canonical(root)
         let target: ProjectBuildTarget?
         let buildPlan: BuildPlan
@@ -289,35 +317,34 @@ actor ProjectCompilation {
         } catch {
             return .init(accepted: false, detail: Task.isCancelled ? "编译校验已取消" : error.localizedDescription)
         }
-        var snapshots: [(source: URL, original: Data, code: String)] = []
+        var snapshots: [CompilationSourceSnapshot] = []
         do {
             for path in candidates.keys.sorted() {
                 let source = Self.canonical(path)
                 guard source.path.hasPrefix(rootURL.path + "/"), let code = candidates[path] else {
                     throw APIClientError.other("校验文件不在项目目录内：\(path)")
                 }
-                snapshots.append((source, try Data(contentsOf: source), code))
+                snapshots.append(.init(source: source, original: try Data(contentsOf: source), candidate: Data(code.utf8)))
             }
         } catch { return .init(accepted: false, detail: "无法读取待校验源码：\(error.localizedDescription)") }
-        var swapped: [(source: URL, original: Data, code: String)] = []
+        let transaction: CompilationTransaction
         do {
-            for item in snapshots {
-                try Task.checkCancellation()
-                // Detect edits that happened since snapshotting before replacing.
-                guard try Data(contentsOf: item.source) == item.original else {
-                    throw APIClientError.other("校验开始前源码已改变，请重新生成候选：\(item.source.lastPathComponent)")
-                }
-                try Data(item.code.utf8).write(to: item.source, options: .atomic)
-                swapped.append(item)
-            }
+            transaction = try journalStore.prepare(snapshots: snapshots)
         } catch {
-            let restoration = restoreAll(swapped)
-            return .init(accepted: false, detail: "无法暂存待校验代码：\(error.localizedDescription)" + restoration)
+            return recoveryFailure(detail: "无法保存编译恢复记录，未暂存候选：\(error.localizedDescription)", report: journalStore.recover())
+        }
+        do {
+            try transaction.stage()
+        } catch {
+            let restoration = transaction.restore()
+            return recoveryFailure(detail: "无法暂存待校验代码：\(error.localizedDescription)；" + restoration.issues.joined(separator: "；"), report: restoration)
         }
         let built = await ProcessRunner.run(executable: buildPlan.executable, arguments: buildPlan.arguments,
             workingDirectory: buildPlan.workingDirectory, environment: ProcessRunner.augmentedEnvironment(), timeoutSeconds: 3000)
-        let restoration = restoreAll(swapped)
-        guard restoration.isEmpty else { return .init(accepted: false, detail: "恢复原始文件失败：" + restoration) }
+        let restoration = transaction.restore()
+        guard !restoration.hasUnresolvedIssues else {
+            return recoveryFailure(detail: "恢复原始文件失败：" + restoration.issues.joined(separator: "；"), report: restoration)
+        }
         guard !Task.isCancelled else { return .init(accepted: false, detail: "编译校验已取消，原始源码已恢复") }
         let verified = built.status == 0
         let diagnostic = (built.stderr + "\n" + built.stdout).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,14 +352,5 @@ actor ProjectCompilation {
             detail: verified ? "\(buildPlan.title)通过；已实际执行构建并恢复原始源码"
                 : "\(buildPlan.title)失败（退出码 \(built.status)）：\(diagnostic.suffix(4000))",
             buildVerified: verified)
-    }
-
-    private func restoreAll(_ snapshots: [(source: URL, original: Data, code: String)]) -> String {
-        var errors: [String] = []
-        for item in snapshots.reversed() {
-            do { try restore(item.original, candidate: item.code, source: item.source) }
-            catch { errors.append("\(item.source.lastPathComponent)：\(error.localizedDescription)") }
-        }
-        return errors.joined(separator: "；")
     }
 }

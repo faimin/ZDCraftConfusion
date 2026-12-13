@@ -89,7 +89,7 @@ private actor GenerationProbe {
     private var peak = 0
     private var started = 0
     private var released = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [AsyncStream<Void>.Continuation] = []
 
     init(releaseAt: Int = 2) { self.releaseAt = releaseAt }
 
@@ -100,7 +100,13 @@ private actor GenerationProbe {
         defer { active -= 1 }
         if !released {
             if active == releaseAt { release() }
-            else { await withCheckedContinuation { waiters.append($0) } }
+            else {
+                let (events, continuation) = AsyncStream<Void>.makeStream()
+                waiters.append(continuation)
+                // Cancellation ends AsyncStream iteration, so a broken
+                // admission limit cannot strand a checked continuation.
+                for await _ in events { break }
+            }
         }
         try Task.checkCancellation()
         return code
@@ -110,14 +116,14 @@ private actor GenerationProbe {
         released = true
         let pending = waiters
         waiters.removeAll()
-        pending.forEach { $0.resume() }
+        pending.forEach { $0.finish() }
     }
 
     func counts() -> (started: Int, peak: Int) { (started, peak) }
 }
 
 @MainActor
-@Test(arguments: [0, 31])
+@Test(.timeLimit(.minutes(1)), arguments: [0, 31])
 func fileConcurrencyClampsRestoredConfiguration(_ configured: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("clamp-refactor-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -134,13 +140,9 @@ func fileConcurrencyClampsRestoredConfiguration(_ configured: Int) async throws 
     state.buildSettings.requireBuild = false // This fixture tests generation without a build system.
     var config = APIConfig(name: "fixture")
     config.concurrentLimit = configured
-    let watchdog = Task {
-        do { try await Task.sleep(for: .seconds(2)); await probe.release() } catch {}
-    }
     await state.runPerFileRefactor(config: config, files: files, root: root.path) { _, code, _ in
         try await probe.generate(code)
     }
-    watchdog.cancel()
     #expect(await probe.counts().peak == expected)
     #expect(state.candidates.count == files.count)
 }
@@ -178,7 +180,7 @@ private actor StartedFileCount {
 }
 
 @MainActor
-@Test func configuredFileConcurrencyOverlapsGenerationAndPreservesCandidates() async throws {
+@Test(.timeLimit(.minutes(1))) func configuredFileConcurrencyOverlapsGenerationAndPreservesCandidates() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("parallel-refactor-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -193,15 +195,11 @@ private actor StartedFileCount {
     var config = APIConfig(name: "fixture")
     config.concurrentLimit = 2
     let probe = GenerationProbe()
-    // This deadline only releases a broken serial implementation so it fails
-    // instead of hanging; overlap is established by two blocked generators.
-    let watchdog = Task {
-        do { try await Task.sleep(for: .seconds(2)); await probe.release() } catch {}
-    }
+    // Only actual concurrent admission releases the barrier. The test time
+    // limit cancels a broken serial implementation without faking overlap.
     await state.runPerFileRefactor(config: config, files: files, root: root.path, returnsSource: true) { _, code, _ in
         try await probe.generate(code)
     }
-    watchdog.cancel()
     let counts = await probe.counts()
     #expect(counts.peak == 2)
     #expect(counts.started == files.count)

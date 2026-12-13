@@ -3,10 +3,7 @@ import Testing
 @testable import ConfutionApp
 
 @MainActor private func finishRun(_ state: AppState) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-    while state.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(!state.isRunning, "Run must finish including cancellation cleanup")
-    if state.isRunning { state.stopRun() }
+    try await waitForRefactorTest(state) { !state.isRunning }
 }
 
 private struct ParallelAgentFixture {
@@ -46,13 +43,11 @@ private struct ParallelAgentFixture {
                 return s
         def generate():
             update(1)
-            deadline = time.monotonic() + 3
             while True:
                 with open(root + '/counts.json') as f:
                     fcntl.flock(f, fcntl.LOCK_SH)
                     s = json.load(f)
                 if s['peak'] >= 2: break
-                if time.monotonic() > deadline: sys.exit(61)
                 time.sleep(0.01)
             if \(waitsForStop ? "True" : "False"):
                 while True: time.sleep(0.05)
@@ -122,7 +117,7 @@ private struct ParallelAgentFixture {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-@MainActor @Test(arguments: ["codex", "claude", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude", "acp"])
 func localAgentsOverlapIndependentFilesWithBoundedConcurrency(kind: String) async throws {
     let fixture = try ParallelAgentFixture(kind: kind)
     defer { fixture.remove() }
@@ -144,7 +139,7 @@ func localAgentsOverlapIndependentFilesWithBoundedConcurrency(kind: String) asyn
     }
 }
 
-@MainActor @Test(arguments: ["codex", "claude", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude", "acp"])
 func rejectingAllAgentPermissionsNeverLaunchesAWorker(kind: String) async throws {
     let fixture = try ParallelAgentFixture(kind: kind)
     defer { fixture.remove() }
@@ -158,15 +153,14 @@ func rejectingAllAgentPermissionsNeverLaunchesAWorker(kind: String) async throws
     #expect(state.permissionRequests.isEmpty)
 }
 
-@MainActor @Test(arguments: ["codex", "acp"])
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: ["codex", "acp"])
 func stopCancelsEveryActiveLocalAgentAndDoesNotStartQueuedFiles(kind: String) async throws {
     let fixture = try ParallelAgentFixture(kind: kind, waitsForStop: true)
     defer { fixture.remove() }
     let state = fixture.state(kind: kind)
     state.startRefactor(source: "full")
-    let deadline = Date().addingTimeInterval(15)
-    while (fixture.counts()["started"] as? Int ?? 0) < 2 && state.isRunning && Date() < deadline {
-        try await Task.sleep(for: .milliseconds(10))
+    try await waitForRefactorTest(state) {
+        (fixture.counts()["started"] as? Int ?? 0) >= 2 || !state.isRunning
     }
     state.stopRun()
     try await finishRun(state)
@@ -178,15 +172,14 @@ func stopCancelsEveryActiveLocalAgentAndDoesNotStartQueuedFiles(kind: String) as
     #expect(state.currentStatusText == "当前状态：已停止")
 }
 
-@MainActor @Test func parallelACPApprovalsShowContextAndReturnIndependentOnceChoices() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func parallelACPApprovalsShowContextAndReturnIndependentOnceChoices() async throws {
     let fixture = try ParallelAgentFixture(kind: "acp", permission: true)
     defer { fixture.remove() }
     let state = fixture.state(kind: "acp")
     state.permissionPolicy = "询问我（推荐）"
     state.startRefactor(source: "full")
-    let deadline = Date().addingTimeInterval(8)
     var approved = 0
-    while state.isRunning && Date() < deadline {
+    try await waitForRefactorTest(state) {
         if state.permissionRequests.count >= 2 || (approved > 0 && !state.permissionRequests.isEmpty) {
             let request = try #require(state.permissionRequests.first)
             #expect(request.detail.contains("Feature"))
@@ -194,9 +187,8 @@ func stopCancelsEveryActiveLocalAgentAndDoesNotStartQueuedFiles(kind: String) as
             state.answerPermission(true, requestID: request.id)
             approved += 1
         }
-        try await Task.sleep(for: .milliseconds(10))
+        return !state.isRunning
     }
-    if state.isRunning { state.stopRun() }
     try await finishRun(state)
     #expect(approved == 4)
     #expect(state.candidates.count == 4)

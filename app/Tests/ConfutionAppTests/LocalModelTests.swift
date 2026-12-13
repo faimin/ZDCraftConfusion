@@ -147,10 +147,15 @@ private func modelFixture() throws -> URL {
     let task = Task { await ProcessRunner.run(executable: wrapper.path, arguments: []) }
     defer { task.cancel() }
     let readinessDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < readinessDeadline {
+    var readyPID: Int32?
+    while ContinuousClock.now < readinessDeadline {
+        if let value = try? String(contentsOf: marker, encoding: .utf8), let pid = Int32(value), pid > 0 {
+            readyPID = pid
+            break
+        }
         try await Task.sleep(for: .milliseconds(10))
     }
-    let pid = try #require(Int32(String(contentsOf: marker, encoding: .utf8)))
+    let pid = try #require(readyPID, "The child must finish publishing its PID before cancellation")
     defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
     task.cancel()
     _ = await task.value

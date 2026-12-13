@@ -152,7 +152,7 @@ enum PodRenameRules {
             if file == podfile {
                 updated = try replacePodfile(originalPodfile, mapping: mapping, paths: pathUpdates)
             } else {
-                updated = try replaceReferences(text, extension: file.pathExtension, mapping: mapping)
+                updated = try replaceReferences(text, extension: file.pathExtension, mapping: mapping, file: file, project: project, moves: moves, files: files)
             }
             if updated != text { edits.append(Edit(path: file, before: data, after: Data(updated.utf8))) }
         }
@@ -316,53 +316,190 @@ enum PodRenameRules {
         return String(text[range])
     }
 
-    private static func renamedPath(_ path: String, mapping: [String: String]) -> String {
-        path.components(separatedBy: "/").map { part in
-            if let name = mapping[part] { return name }
-            let file = part as NSString
-            for (old, new) in mapping where part == old + "-Swift.h" { return new + "-Swift.h" }
-            if sourceExtensions.contains(file.pathExtension) || file.pathExtension == "podspec" {
-                return replacingBasename(file.deletingPathExtension, mapping: mapping) + "." + file.pathExtension
-            }
-            return part
-        }.joined(separator: "/")
+    private static func movedPath(_ path: String, moves: [Move]) -> String {
+        moves.reduce(path) { current, move in
+            current == move.from || current.hasPrefix(move.from + "/")
+                ? move.to + current.dropFirst(move.from.count) : current
+        }
     }
 
-    private static func replacingBasename(_ basename: String, mapping: [String: String]) -> String {
-        // Every fragment is escaped, so the alternation cannot be invalid.
-        let keys = mapping.keys.sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
-        let regex = try! NSRegularExpression(pattern: keys.map(NSRegularExpression.escapedPattern).joined(separator: "|"))
-        var result = basename
-        for match in regex.matches(in: basename, range: NSRange(basename.startIndex..., in: basename)).reversed() {
-            if let original = Range(match.range, in: basename), let range = Range(match.range, in: result),
-               let replacement = mapping[String(basename[original])] {
+    /// Resolve paths against the actual transaction, never by replacing name
+    /// fragments in arbitrary project filenames.
+    private static func renamedPath(_ path: String, mapping: [String: String], file: URL,
+                                    project: URL, moves: [Move], files: Set<URL>) -> String {
+        for prefix in ["$(SRCROOT)/", "${SRCROOT}/", "$(PROJECT_DIR)/", "${PROJECT_DIR}/"] where path.hasPrefix(prefix) {
+            let relative = String(path.dropFirst(prefix.count))
+            let old = ((try? canonicalURL(project.appendingPathComponent(relative))) ?? project.appendingPathComponent(relative)).path
+            let updated = movedPath(old, moves: moves)
+            if old != updated { return prefix + displayedPath(URL(fileURLWithPath: updated), relativeTo: project, like: relative) }
+            return path
+        }
+        if path.hasPrefix("/") { return movedPath(path, moves: moves) }
+        for base in [file.deletingLastPathComponent(), project] {
+            let old = ((try? canonicalURL(base.appendingPathComponent(path))) ?? base.appendingPathComponent(path)).path
+            let updated = movedPath(old, moves: moves)
+            if old != updated {
+                let newBase = URL(fileURLWithPath: movedPath(base.path, moves: moves))
+                let relative = displayedPath(URL(fileURLWithPath: updated), relativeTo: newBase, like: path)
+                if relative != path { return relative }
+            }
+        }
+        if !path.contains("/") {
+            for (old, new) in mapping where path == old + "-Swift.h" { return new + "-Swift.h" }
+            let matches = files.filter { $0.lastPathComponent == path }
+            let destinations = Set(matches.map { URL(fileURLWithPath: movedPath($0.path, moves: moves)).lastPathComponent })
+            if destinations.count == 1, let destination = destinations.first { return destination }
+        }
+        // Module-style includes are rooted at the logical module name, which
+        // can differ from the local directory's actual name.
+        let parts = path.components(separatedBy: "/")
+        if parts.count == 2, let module = mapping[parts[0]] {
+            let header = parts[1]
+            if header == parts[0] + "-Swift.h" { return module + "/" + module + "-Swift.h" }
+            let matches = files.filter { $0.lastPathComponent == header }
+            let destinations = Set(matches.map { URL(fileURLWithPath: movedPath($0.path, moves: moves)).lastPathComponent })
+            if destinations.count == 1, let destination = destinations.first { return module + "/" + destination }
+        }
+        return path
+    }
+
+    /// OpenStep parsing supplies the object graph; token ranges let us retain
+    /// the project's comments, formatting, and unrelated object paths.
+    private static func replaceProjectReferences(_ text: String, file: URL, moves: [Move],
+                                                 reference: (String) -> String) throws -> String? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: Data(text.utf8), options: [], format: nil),
+              let project = plist as? [String: Any],
+              let objects = project["objects"] as? [String: [String: Any]],
+              let rootID = project["rootObject"] as? String,
+              let root = objects[rootID], let mainGroup = root["mainGroup"] as? String else { return nil }
+        let projectDirectory = file.deletingLastPathComponent().deletingLastPathComponent()
+        let declaredRoot = projectDirectory.appendingPathComponent(root["projectDirPath"] as? String ?? "")
+        let sourceRoot = (try? canonicalURL(declaredRoot)) ?? declaredRoot.standardizedFileURL
+        var parents: [String: Set<String>] = [:]
+        for (id, object) in objects {
+            for child in object["children"] as? [String] ?? [] { parents[child, default: []].insert(id) }
+        }
+        func base(for id: String, visiting: Set<String>) -> URL? {
+            guard let object = objects[id] else { return nil }
+            switch object["sourceTree"] as? String ?? "<group>" {
+            case "SOURCE_ROOT": return sourceRoot
+            case "<absolute>": return URL(fileURLWithPath: "/")
+            case "<group>":
+                if id == mainGroup { return sourceRoot }
+                let candidates = parents[id] ?? []
+                let locations = candidates.compactMap { location(for: $0, visiting: visiting) }
+                guard locations.count == candidates.count, Set(locations).count == 1 else { return nil }
+                return locations.first
+            default: return nil
+            }
+        }
+        func location(for id: String, visiting: Set<String>) -> URL? {
+            guard !visiting.contains(id), let object = objects[id] else { return nil }
+            let path = object["path"] as? String ?? ""
+            if path.hasPrefix("/") {
+                let absolute = URL(fileURLWithPath: path)
+                return (try? canonicalURL(absolute)) ?? absolute.standardizedFileURL
+            }
+            guard let parent = base(for: id, visiting: visiting.union([id])) else { return nil }
+            let url = path.isEmpty ? parent : parent.appendingPathComponent(path)
+            return (try? canonicalURL(url)) ?? url.standardizedFileURL
+        }
+
+        let tokenizer = try NSRegularExpression(pattern: #"/\*[\s\S]*?\*/|//[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|[{}()=;,]|[^\s{}()=;,"]+"#)
+        let tokens = tokenizer.matches(in: text, range: NSRange(text.startIndex..., in: text)).filter {
+            let raw = group($0, 0, text)
+            return !raw.hasPrefix("/*") && !raw.hasPrefix("//")
+        }
+        let values = tokens.map { group($0, 0, text) }
+        var paths: [Int: String] = [:]
+        for index in values.indices where index + 2 < values.count && values[index + 1] == "=" && values[index + 2] == "{" {
+            let id = values[index]
+            guard let object = objects[id], let path = object["path"] as? String else { continue }
+            var replacement = path
+            if let old = location(for: id, visiting: []) {
+                let updated = URL(fileURLWithPath: movedPath(old.path, moves: moves))
+                if path.hasPrefix("/") {
+                    if old.path != updated.path { replacement = updated.path }
+                } else if let parent = base(for: id, visiting: [id]) {
+                    let newParent = URL(fileURLWithPath: movedPath(parent.path, moves: moves))
+                    if old.path != updated.path || parent.path != newParent.path {
+                        replacement = displayedPath(updated, relativeTo: newParent, like: path)
+                    }
+                }
+            }
+            var depth = 1
+            var cursor = index + 3
+            while cursor < values.count && depth > 0 {
+                if depth == 1, values[cursor] == "path", cursor + 2 < values.count, values[cursor + 1] == "=" {
+                    paths[cursor + 2] = replacement
+                }
+                if values[cursor] == "{" { depth += 1 }
+                if values[cursor] == "}" { depth -= 1 }
+                cursor += 1
+            }
+        }
+        var result = text
+        for index in tokens.indices.reversed() {
+            let raw = values[index]
+            let quoted = raw.hasPrefix("\"")
+            let replacement: String
+            if let path = paths[index] {
+                // Preserve unresolved and unchanged values byte for byte.
+                let original = quoted ? String(raw.dropFirst().dropLast()) : raw
+                if path == original { continue }
+                let needsQuotes = quoted || path.rangeOfCharacter(from: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "{}()=;,\""))) != nil
+                replacement = needsQuotes
+                    ? "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+                    : path
+            } else if quoted {
+                replacement = "\"" + reference(String(raw.dropFirst().dropLast())) + "\""
+            } else { replacement = reference(raw) }
+            if replacement != raw, let range = Range(tokens[index].range, in: result) {
                 result.replaceSubrange(range, with: replacement)
             }
         }
         return result
     }
 
-    private static func replaceReferences(_ text: String, extension ext: String, mapping: [String: String]) throws -> String {
+    private static func replaceReferences(_ text: String, extension ext: String, mapping: [String: String],
+                                          file: URL, project: URL, moves: [Move], files: Set<URL>) throws -> String {
+        func reference(_ path: String) -> String {
+            renamedPath(path, mapping: mapping, file: file, project: project, moves: moves, files: files)
+        }
         var result = try replacing(text, pattern: #"(\bimport\s+|@import\s+)([A-Za-z_][A-Za-z0-9_]*)"#) { match, input in
             group(match, 1, input) + (mapping[group(match, 2, input)] ?? group(match, 2, input))
         }
         result = try replacing(result, pattern: #"(#\s*(?:import|include)\s*[<"])([^>"\r\n]+)([>"])"#) { match, input in
-            group(match, 1, input) + renamedPath(group(match, 2, input), mapping: mapping) + group(match, 3, input)
+            group(match, 1, input) + reference(group(match, 2, input)) + group(match, 3, input)
         }
         result = try replacing(result, pattern: #"(\b(?:MDPBindSwiftService|MDPBindGoto)\s*\([^,\n]+,[^,\n]+,\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*\))"#) { match, input in
             group(match, 1, input) + (mapping[group(match, 2, input)] ?? group(match, 2, input)) + group(match, 3, input)
         }
         if ext == "podspec" {
             result = try replacing(result, pattern: #"(\b(?:\w+\.name\s*=\s*|dependency\s+)["'])([^"']+)(["'])"#) { match, input in
-                group(match, 1, input) + renamedPath(group(match, 2, input), mapping: mapping) + group(match, 3, input)
+                let name = group(match, 2, input)
+                let parts = name.split(separator: "/", maxSplits: 1).map(String.init)
+                let updated = parts.first.flatMap { mapping[$0] }.map {
+                    $0 + (parts.count == 2 ? "/" + parts[1] : "")
+                } ?? name
+                return group(match, 1, input) + updated + group(match, 3, input)
             }
             result = try replacing(result, pattern: #"(["'])([^"'\r\n]*)(["'])"#) { match, input in
-                group(match, 1, input) + renamedPath(group(match, 2, input), mapping: mapping) + group(match, 3, input)
+                group(match, 1, input) + reference(group(match, 2, input)) + group(match, 3, input)
             }
         }
         if ext == "pbxproj" || ext == "xcconfig" {
-            result = try replacing(result, pattern: #"[^\s;"'=()<>]+"#) { match, input in
-                renamedPath(group(match, 0, input), mapping: mapping)
+            result = try replacing(result, pattern: #"(\b(?:PRODUCT_MODULE_NAME|PRODUCT_NAME|SWIFT_MODULE_NAME)\s*=\s*["']?)([A-Za-z_][A-Za-z0-9_]*)"#) { match, input in
+                group(match, 1, input) + (mapping[group(match, 2, input)] ?? group(match, 2, input))
+            }
+            if ext == "pbxproj", let updated = try replaceProjectReferences(result, file: file, moves: moves, reference: reference) {
+                return updated
+            }
+            result = try replacing(result, pattern: #"("|')([^"'\r\n]+)("|')"#) { match, input in
+                group(match, 1, input) + reference(group(match, 2, input)) + group(match, 3, input)
+            }
+            result = try replacing(result, pattern: #"[^\s;"'=<>]+"#) { match, input in
+                reference(group(match, 0, input))
             }
         }
         return result

@@ -1409,6 +1409,72 @@
       "group": "extension",
       "value": 6,
       "source": "WorkspaceConfiguration; versions 1..5 retain prior automatic full-access migration; v6 persists choice"
+    },
+    {
+      "name": "configured HTTP output budget",
+      "group": "review safety extension",
+      "value": "min(max(config.outputLimit, 1), 8192); reject explicit truncated or unfinished provider results",
+      "source": "Review R12; Agents.swift; four-protocol isolated URLProtocol regression; original fixed cap remains 8192 at make_request 0x1004aab44"
+    },
+    {
+      "name": "current safe stego carrier extensions",
+      "group": "review safety extension",
+      "value": "dat, bin; reject trailing append for json/plist/lottie/svga; media remains risky",
+      "source": "Review R01/R10; StegoFileOperations and StegoCarrier; original manager SAFE_EXTENSIONS remains historical evidence"
+    },
+    {
+      "name": "stego integrity validation",
+      "group": "review safety extension",
+      "value": "valid CRC and EOF boundary; unique complete chunk IDs and consistent total; manifest source SHA256 and size; optional full carrier digests allow relocation",
+      "source": "Review R08/R09; StegoCore and StegoFileOperations; corruption/missing/duplicate/marker and relocation regressions"
+    },
+    {
+      "name": "stego manifest scan bounds",
+      "group": "review safety extension",
+      "value": "256 directories; 4194304 bytes per manifest; 16777216 bytes total",
+      "source": "StegoFileOperations; isolated manifest-size regressions; rebuild safety limits"
+    },
+    {
+      "name": "compilation durable recovery",
+      "group": "review safety extension",
+      "value": "persist and fsync original bytes, path, digests and permissions before staging; recover on startup; retain conflicting external edits; same-session conflicts cancel parallel generation and block mutations until explicit recovery; explicitly unlock before closing owner descriptor",
+      "source": "Review R03; CompilationJournalStore and ProjectCompilation; independent SIGKILL recovery regression; rebuild extension"
+    },
+    {
+      "name": "ACP cancellation transport",
+      "group": "review safety extension",
+      "value": "independent nonblocking input; owned process group TERM then KILL; await exit and reap; private read/wait queues",
+      "source": "Review R04/R05; ACPTransport; blocked stdin, TERM-ignoring descendants and 40-client concurrency regressions"
+    },
+    {
+      "name": "validated progress checkpoints",
+      "group": "review safety extension",
+      "value": "reuse candidate only for same root/path/source SHA256 and execution context; exclude API secrets; clearing removes project records",
+      "source": "Review R13; RefactorProgressStore/AppState; cross-instance and invalidation regressions"
+    },
+    {
+      "name": "incremental applied index range",
+      "group": "review safety extension",
+      "value": "lexically sorted distinct Git paths; zero-based inclusive interval; edited range applied before execution; force scan or changed project/base refreshes context; manual selection retained only for same context",
+      "source": "Review R14; AppState.loadGitChanges/startRefactor; temporary Git and actual generation regression"
+    },
+    {
+      "name": "source transformation backup protection",
+      "group": "review safety extension",
+      "value": "preserve initial .confution-bak; save differing later originals under .confution-backups/file-transforms; check original snapshot and cancellation before atomic commit; exclude recovery directory from code switch",
+      "source": "Review R02/R07/R15; SourceFileOperations/CodeSwitchService; backup-failure, rollback, cancellation and directory-exclusion regressions"
+    },
+    {
+      "name": "comment and URL preservation fixes",
+      "group": "review safety extension",
+      "value": "retain token spacing/newlines; Swift nested comments and raw/multiline strings; Objective-C nonnested closure; URL anchors absent from original input",
+      "source": "Review R11/R21; OriginalProcessingRules; lexical preservation and protect/restore regressions; not new original decompilation evidence"
+    },
+    {
+      "name": "tokenizer optimized merge rules",
+      "group": "review safety extension",
+      "value": "o200k_base unchanged; neighbor list and minimum heap; same rank and leftmost ties; cancellable long lexical pieces",
+      "source": "Review R20; SourceTokenizer; naive reference comparison and long-input cancellation/performance regressions"
     }
   ]
 }

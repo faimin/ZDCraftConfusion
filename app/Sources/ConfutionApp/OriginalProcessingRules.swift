@@ -2,7 +2,7 @@ import Foundation
 
 enum OriginalCommentProcessor {
     static func removeComments(_ content: String, preserveCopyright: Bool = false,
-                               preserveLicense: Bool = false) -> String {
+                               preserveLicense: Bool = false, nestedBlockComments: Bool = true) -> String {
         var header = ""
         if preserveCopyright || preserveLicense,
            let match = content.range(of: #"^\s*/\*[\s\S]*?\*/"#, options: .regularExpression) {
@@ -16,39 +16,57 @@ enum OriginalCommentProcessor {
         let characters = Array(content)
         var index = 0
         var result = ""
+        func matches(_ literal: String, at offset: Int) -> Bool {
+            let expected = Array(literal)
+            return offset + expected.count <= characters.count &&
+                characters[offset..<(offset + expected.count)].elementsEqual(expected)
+        }
         while index < characters.count {
-            let character = characters[index]
-            if character == "\"" || character == "'" {
-                let quote = character
-                result.append(character)
-                index += 1
+            // Swift raw strings use matching hash counts; multiline strings
+            // close only at the matching triple quote, not an interior quote.
+            var quoteStart = index
+            while quoteStart < characters.count && characters[quoteStart] == "#" { quoteStart += 1 }
+            if quoteStart < characters.count,
+               characters[quoteStart] == "\"" || (quoteStart == index && characters[quoteStart] == "'") {
+                let hashCount = quoteStart - index
+                let quote = characters[quoteStart]
+                let delimiter = quote == "\"" && matches("\"\"\"", at: quoteStart) ? "\"\"\"" : String(quote)
+                let closing = delimiter + String(repeating: "#", count: hashCount)
+                let start = index
+                index = quoteStart + delimiter.count
                 while index < characters.count {
-                    let next = characters[index]
-                    result.append(next)
-                    index += 1
-                    if next == "\\", index < characters.count {
-                        result.append(characters[index])
+                    if matches(closing, at: index) { index += closing.count; break }
+                    let escape = "\\" + String(repeating: "#", count: hashCount)
+                    if matches(escape, at: index) {
+                        index = min(index + escape.count + 1, characters.count)
+                    } else { index += 1 }
+                }
+                result.append(contentsOf: characters[start..<index])
+            } else if matches("//", at: index) {
+                index += 2
+                while index < characters.count && !characters[index].isNewline { index += 1 }
+            } else if matches("/*", at: index) {
+                index += 2
+                var depth = 1
+                var newlines = ""
+                while index < characters.count && depth > 0 {
+                    if nestedBlockComments && matches("/*", at: index) { depth += 1; index += 2 }
+                    else if matches("*/", at: index) { depth -= 1; index += 2 }
+                    else {
+                        if characters[index].isNewline { newlines.append(characters[index]) }
                         index += 1
-                    } else if next == quote {
-                        break
                     }
                 }
-            } else if character == "/", index + 1 < characters.count,
-                      characters[index + 1] == "/" {
-                index += 2
-                while index < characters.count && characters[index] != "\n" { index += 1 }
-            } else if character == "/", index + 1 < characters.count,
-                      characters[index + 1] == "*" {
-                index += 2
-                while index + 1 < characters.count &&
-                    !(characters[index] == "*" && characters[index + 1] == "/") { index += 1 }
-                index = min(index + 2, characters.count)
+                if !newlines.isEmpty { result += newlines }
+                else if let previous = result.last, !previous.isWhitespace,
+                        index < characters.count, !characters[index].isWhitespace {
+                    result.append(" ")
+                }
             } else {
-                result.append(character)
+                result.append(characters[index])
                 index += 1
             }
         }
-        result = result.replacingOccurrences(of: #"\n\s*\n"#, with: "\n\n", options: .regularExpression)
         if !header.isEmpty {
             result = header + "\n\n" + String(result.drop(while: { $0.isWhitespace }))
         }
@@ -78,7 +96,16 @@ struct OriginalSensitiveDataProcessor: Sendable {
         let isFormat: Bool
     }
 
-    mutating func protect(_ content: String, filePath: String = "") -> String {
+    mutating func protect(_ originalContent: String, filePath: String = "") -> String {
+        var content = originalContent
+        // A processor may be reused for several source files. Escape literal
+        // occurrences of anchors from earlier files before protecting new URLs.
+        for mapping in mappings where content.contains(mapping.anchor) {
+            let anchor = freshAnchor(excluding: originalContent)
+            content = content.replacingOccurrences(of: mapping.anchor, with: anchor)
+            mappings.append(Mapping(anchor: anchor, dataType: "literal", originalValue: mapping.anchor,
+                                    context: "", formatSuffix: "", filePath: filePath))
+        }
         let scheme = Self.schemes
         let patterns: [(String, Bool)] = [
             (#"\[NSString\s+stringWithFormat:\s*@"(([^\"]*?)("# + scheme + #")://[^"]*)""#, true),
@@ -108,7 +135,7 @@ struct OriginalSensitiveDataProcessor: Sendable {
             if let existing = mappings.first(where: { $0.dataType == "url" && $0.originalValue == base }) {
                 anchor = existing.anchor
             } else {
-                anchor = "«U\(mappings.count + 1)»"
+                anchor = freshAnchor(excluding: originalContent)
                 mappings.append(Mapping(anchor: anchor, dataType: "url", originalValue: base,
                                         context: match.url, formatSuffix: suffix, filePath: filePath))
             }
@@ -117,10 +144,27 @@ struct OriginalSensitiveDataProcessor: Sendable {
         return output as String
     }
 
+    private func freshAnchor(excluding content: String) -> String {
+        var number = mappings.count + 1
+        while true {
+            let anchor = "«U\(number)»"
+            if !content.contains(anchor), !mappings.contains(where: {
+                $0.anchor == anchor || $0.originalValue.contains(anchor)
+            }) { return anchor }
+            number += 1
+        }
+    }
+
     func restore(_ content: String) -> String {
+        guard !mappings.isEmpty else { return content }
+        let byAnchor = Dictionary(uniqueKeysWithValues: mappings.map { ($0.anchor, $0.originalValue) })
+        let regex = try! NSRegularExpression(pattern: mappings.map { NSRegularExpression.escapedPattern(for: $0.anchor) }.joined(separator: "|"))
         var output = content
-        for mapping in mappings {
-            output = output.replacingOccurrences(of: mapping.anchor, with: mapping.originalValue)
+        // Match the original protected text once. Replacement values may contain
+        // literal anchors, which must never be interpreted a second time.
+        for match in regex.matches(in: content, range: NSRange(content.startIndex..., in: content)).reversed() {
+            if let source = Range(match.range, in: content), let target = Range(match.range, in: output),
+               let value = byAnchor[String(content[source])] { output.replaceSubrange(target, with: value) }
         }
         return output
     }

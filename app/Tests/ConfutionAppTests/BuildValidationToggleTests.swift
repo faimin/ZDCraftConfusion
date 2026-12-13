@@ -12,7 +12,7 @@ import Testing
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let source = root.appendingPathComponent("File.swift")
     try "let original = 1".write(to: source, atomically: true, encoding: .utf8)
-    let result = await ProjectCompilation().validateCandidates(candidates: [source.path: "let candidate = 2"],
+    let result = await ProjectCompilation(journalRoot: root.appendingPathComponent("journals")).validateCandidates(candidates: [source.path: "let candidate = 2"],
         root: root.path, settings: state.buildSettings)
     #expect(result.accepted && !result.buildVerified)
     #expect(result.detail.contains("未验证"))
@@ -41,6 +41,7 @@ import Testing
 
 private struct BuildToggleFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("build-toggle-\(UUID())")
+    var compiler: ProjectCompilation { ProjectCompilation(journalRoot: root.appendingPathComponent("journals")) }
     var source: URL { root.appendingPathComponent("File.swift") }
     var marker: URL { root.appendingPathComponent("build-ran") }
     var file: SourceFileRef { .init(relativePath: "File.swift", absolutePath: source.path, size: 0) }
@@ -64,11 +65,11 @@ private struct BuildToggleFixture {
     var settings = fixture.settings
     settings.performsBuildValidation = false
     let generated = await RefactorValidation.validate(code: "let candidate = 2", file: fixture.file,
-        root: fixture.root.path, buildSettings: settings)
-    let batch = await ProjectCompilation().validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
+        root: fixture.root.path, buildSettings: settings, compiler: fixture.compiler)
+    let batch = await fixture.compiler.validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
         root: fixture.root.path, settings: settings)
     settings.customCommand = "" // Invalid explicit project would fail if discovery ran.
-    let noDiscovery = await ProjectCompilation().validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
+    let noDiscovery = await fixture.compiler.validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
         root: fixture.root.path, settings: settings)
     #expect(generated.accepted && !generated.buildVerified)
     #expect(batch.accepted && !batch.buildVerified)
@@ -83,7 +84,7 @@ private struct BuildToggleFixture {
     var settings = fixture.settings
     settings.performsBuildValidation = false
     let result = await RefactorValidation.validate(code: "struct Broken {", file: fixture.file,
-        root: fixture.root.path, buildSettings: settings)
+        root: fixture.root.path, buildSettings: settings, compiler: fixture.compiler)
     #expect(result.accepted && !result.buildVerified)
     #expect(result.detail.contains("已关闭"))
     #expect(!FileManager.default.fileExists(atPath: fixture.marker.path))
@@ -92,7 +93,7 @@ private struct BuildToggleFixture {
 @Test func missingProjectDoesNotAddStandaloneSwiftSyntaxGate() async throws {
     let fixture = try BuildToggleFixture(); defer { fixture.remove() }
     let result = await RefactorValidation.validate(code: "struct Incomplete {", file: fixture.file,
-        root: fixture.root.path)
+        root: fixture.root.path, compiler: fixture.compiler)
     #expect(result.accepted && !result.buildVerified)
     #expect(result.detail.contains("未找到"))
     #expect(try String(contentsOf: fixture.source, encoding: .utf8) == "let original = 1")
@@ -103,12 +104,12 @@ private struct BuildToggleFixture {
     var settings = fixture.settings
     settings.customCommand = "printf ran > build-ran; exit 0"
     let accepted = await RefactorValidation.validate(code: "struct ProjectSpecificSyntax {", file: fixture.file,
-        root: fixture.root.path, buildSettings: settings)
+        root: fixture.root.path, buildSettings: settings, compiler: fixture.compiler)
     #expect(accepted.accepted && accepted.buildVerified)
     #expect(FileManager.default.fileExists(atPath: fixture.marker.path))
     settings.customCommand = "exit 65"
     let rejected = await RefactorValidation.validate(code: "let completeResult = 42", file: fixture.file,
-        root: fixture.root.path, buildSettings: settings)
+        root: fixture.root.path, buildSettings: settings, compiler: fixture.compiler)
     #expect(!rejected.accepted && !rejected.buildVerified)
     #expect(try String(contentsOf: fixture.source, encoding: .utf8) == "let original = 1")
 }
@@ -118,7 +119,7 @@ private struct BuildToggleFixture {
     var settings = fixture.settings
     settings.performsBuildValidation = true
     settings.requireBuild = false
-    let result = await ProjectCompilation().validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
+    let result = await fixture.compiler.validateCandidates(candidates: [fixture.source.path: "let candidate = 2"],
         root: fixture.root.path, settings: settings)
     #expect(!result.accepted && !result.buildVerified)
     #expect(FileManager.default.fileExists(atPath: fixture.marker.path))

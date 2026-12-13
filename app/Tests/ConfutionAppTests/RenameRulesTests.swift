@@ -3,7 +3,7 @@ import Testing
 @testable import ConfutionApp
 
 @MainActor
-@Test func podRenameIntegrationRejectsNameOfUnselectedRemoteDependency() throws {
+@Test func podRenameIntegrationRejectsNameOfUnselectedRemoteDependency() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("pod-collision-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root.appendingPathComponent("Legacy"), withIntermediateDirectories: true)
@@ -17,6 +17,7 @@ import Testing
         PodScanner.PodInfo(name: "Remote", type: "远程", pathOrVersion: "~> 1.0", selected: false)
     ]
     state.executePodRename()
+    while state.isRunning { try await Task.sleep(for: .milliseconds(10)) }
     #expect(try String(contentsOf: podfile, encoding: .utf8) == original)
     #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("Legacy").path))
 }
@@ -44,7 +45,7 @@ import Testing
 }
 
 @MainActor
-@Test func renameIntegrationProtectsPropertiesAndUpdatesHeadersAlongsideImplementations() throws {
+@Test func renameIntegrationProtectsPropertiesAndUpdatesHeadersAlongsideImplementations() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("rename-integration-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -55,6 +56,7 @@ import Testing
     let state = AppState(detectAgents: false, configurationStore: MemoryConfigurationStorage())
     state.ocPath = root.path
     state.applyOCMapping(mappings: [NameMapping(oldName: "doWork", newName: "method42"), NameMapping(oldName: "title", newName: "unsafe")])
+    while state.isRunning { try await Task.sleep(for: .milliseconds(10)) }
     #expect(try String(contentsOf: header, encoding: .utf8).contains("- (void)method42;"))
     let changed = try String(contentsOf: source, encoding: .utf8)
     #expect(changed.contains("[self method42]"))
@@ -63,7 +65,7 @@ import Testing
 }
 
 @MainActor
-@Test func renameIntegrationPreservesSwiftImportWhenApplyingMapping() throws {
+@Test func renameIntegrationPreservesSwiftImportWhenApplyingMapping() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("swift-rename-integration-\(UUID())")
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -73,6 +75,7 @@ import Testing
     state.swiftPath = root.path
     state.swiftMapping = [NameMapping(oldName: "OriginalClass", newName: "RenamedClass")]
     state.applySwiftRename()
+    while state.isRunning { try await Task.sleep(for: .milliseconds(10)) }
     #expect(try String(contentsOf: file, encoding: .utf8) == "import OriginalClass\nclass RenamedClass {}")
 }
 

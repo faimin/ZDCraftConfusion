@@ -47,3 +47,46 @@ import Testing
     #expect(protected == #"let url = URL(string: "«U2»"); let message = "secret password"; let next = "«U1»\(item)/info";"#)
     #expect(processor.restore(protected) == input)
 }
+
+@Test func commentRemovalKeepsAdjacentTokensAndNestedSwiftComments() {
+    #expect(OriginalCommentProcessor.removeComments("let/* comment */value = 1") == "let value = 1")
+    #expect(OriginalCommentProcessor.removeComments("let a = 1/* outer /* inner */ still comment */+2") == "let a = 1 +2")
+    #expect(OriginalCommentProcessor.removeComments("let a = 1/*first\nsecond\nthird*/+2") == "let a = 1\n\n+2")
+}
+
+@Test func commentRemovalPreservesRawAndMultilineSwiftStrings() {
+    let raw = ##"let raw = #"quote \" // still literal /* literal */"#; // remove"##
+    #expect(OriginalCommentProcessor.removeComments(raw) == ##"let raw = #"quote \" // still literal /* literal */"#;"##)
+    let multiline = "let text = \"\"\"\n\" // string\n/* string */\n\"\"\"\n// remove\nlet a = 1"
+    #expect(OriginalCommentProcessor.removeComments(multiline) == String(multiline.dropLast("// remove\nlet a = 1".count)) + "\nlet a = 1")
+}
+
+@Test func sensitiveAnchorsNeverConsumeExistingLiteralAnchors() {
+    let input = #"let prior = "«U1» «U2»"; let url = "https://example.test";"#
+    var processor = OriginalSensitiveDataProcessor()
+    let protected = processor.protect(input)
+    #expect(processor.restore(protected) == input)
+    let another = #"let literal = "«U3»"; let url = "https://other.test";"#
+    let next = processor.protect(another)
+    #expect(processor.restore(next) == another)
+}
+
+@Test func commentRemovalPreservesCRLFBoundaries() {
+    #expect(OriginalCommentProcessor.removeComments("let a = 1/*first\r\nsecond*/+2\r\n// remove\r\nlet b = 3") ==
+            "let a = 1\r\n+2\r\n\r\nlet b = 3")
+}
+
+@MainActor
+@Test func objectiveCPreprocessingEndsBlockCommentAtFirstCloser() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("comment-language-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("Feature.m")
+    try Data("int a = 1; /* comment /* text */ int b = 2;".utf8).write(to: file)
+    let state = AppState(detectAgents: false, configurationStore: MemoryConfigurationStorage())
+    state.buildSettings.performsBuildValidation = false
+    await state.runPerFileRefactor(config: APIConfig(name: "fixture"), files: [
+        .init(relativePath: "Feature.m", absolutePath: file.path, size: 0)
+    ], root: root.path, returnsSource: true) { _, code, _ in code }
+    #expect(state.candidates[file.path]?.contains("int b = 2;") == true)
+}

@@ -397,6 +397,22 @@ struct WorkbenchView: View {
             HStack(spacing: 0) {
                 SidebarView(app: app)
                 VStack(spacing: 0) {
+                    if app.isCheckingCompilationRecovery || !app.compilationRecoveryIssues.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(app.isCheckingCompilationRecovery ? "正在检查中断编译的原文恢复…" : "编译恢复需要处理，文件修改暂不可用",
+                                  systemImage: "exclamationmark.triangle")
+                            ForEach(app.compilationRecoveryIssues, id: \.self) { issue in
+                                Text(issue).font(.caption).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !app.isCheckingCompilationRecovery {
+                                Button("重新检查并恢复") { Task { await app.recoverInterruptedCompilation() } }
+                                    .disabled(app.isRunning)
+                            }
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.cfWarningBg)
+                    }
                     pageContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(.top, 8)
@@ -758,8 +774,16 @@ struct FullAdvancedView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(app.unprotectedDirs, id: \.self) { dir in
-                            Text(dir).font(.system(size: 12, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button { app.unprotectedSelectedDirectory = dir } label: {
+                                HStack {
+                                    Image(systemName: app.unprotectedSelectedDirectory == dir ? "checkmark.circle.fill" : "circle")
+                                    Text(dir).font(.system(size: 12, design: .monospaced)).lineLimit(2)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(5).contentShape(Rectangle())
+                                .background(app.unprotectedSelectedDirectory == dir ? Color.cfSelectedTab : .clear, in: RoundedRectangle(cornerRadius: 4))
+                            }
+                            .buttonStyle(.plain).accessibilityLabel("选择目录：" + dir)
                         }
                         if app.unprotectedDirs.isEmpty {
                             Text("（暂无）").font(.system(size: 12)).foregroundStyle(Color.cfSecondary)
@@ -768,12 +792,11 @@ struct FullAdvancedView: View {
                     .frame(minHeight: 44)
                     HStack(spacing: 8) {
                         BlueButton(title: "删除选中") {
-                            if let last = app.unprotectedDirs.last {
-                                app.unprotectedDirs.removeAll { $0 == last }
-                                app.log("已删除不保护符号目录: \(last)")
-                            }
+                            app.removeSelectedUnprotectedDirectory()
                         }
-                        BlueButton(title: "清空全部") { app.unprotectedDirs.removeAll() }
+                        .disabled(app.unprotectedSelectedDirectory == nil || app.isRunning)
+                        BlueButton(title: "清空全部") { app.unprotectedDirs.removeAll(); app.unprotectedSelectedDirectory = nil }
+                            .disabled(app.isRunning)
                         Spacer()
                         Text("💡 修改后需要重新开始AI重构才能生效")
                             .font(.system(size: 11.5)).foregroundStyle(.orange)
@@ -877,8 +900,7 @@ struct IncrementalPageView: View {
                         ExecutionChoiceView(app: app, showsManageButton: true)
                         fullWidth("扫描变动") { app.scanGitChanges() }
                         fullWidth("处理变动") {
-                            app.scanGitChanges()
-                            app.log("已按索引范围 \(app.gitStartIndex)...\(app.gitEndIndex) 整理变更文件")
+                            app.processGitChanges()
                         }
                         fullWidth("开始混淆重构") { app.startRefactor(source: "incremental") }
                         fullWidth("重置进度") {
@@ -1266,11 +1288,10 @@ struct SwiftRenamePageView: View {
                         Panel(title: nil) {
                             HStack(spacing: 8) {
                                 BlueButton(title: "↻ 刷新") { app.scanSwiftClasses() }
-                                BlueButton(title: "⤒ 导出") {
-                                    let text = app.swiftMapping.map { "\($0.oldName)=\($0.newName)" }.joined(separator: "\n")
-                                    app.swiftMappingFileText = text.isEmpty ? app.swiftMappingFileText : app.swiftMappingFileText
-                                    app.log(text.isEmpty ? "暂无映射可导出" : "映射已导出到预览（共 \(app.swiftMapping.count) 条）")
+                                BlueButton(title: rightTab == "类名列表" ? "⤒ 导出类列表" : "⤒ 导出映射") {
+                                    app.chooseSwiftExport(mapping: rightTab != "类名列表")
                                 }
+                                .disabled(rightTab == "类名列表" ? app.swiftClasses.isEmpty : app.swiftMapping.isEmpty)
                                 Spacer()
                                 Text("总计: \(app.swiftClasses.count) 个类")
                                     .font(.system(size: 12)).foregroundStyle(Color.cfSecondary)
@@ -1327,7 +1348,7 @@ struct OCPageView: View {
                                 Text("函数列表:").font(.system(size: 12.5)).frame(width: 64, alignment: .leading)
                                 DarkField(text: $app.ocFuncListText, placeholder: "选择或生成函数列表...")
                                 BlueButton(title: "📁", width: 52) {
-                                    if let p = app.pickFile() { app.ocFuncListText = p }
+                                    if let p = app.pickFile() { Task { await app.importOCMethods(from: URL(fileURLWithPath: p)) } }
                                 }
                             }
                             HStack(spacing: 8) {

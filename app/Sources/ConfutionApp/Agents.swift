@@ -314,68 +314,11 @@ enum AgentDiscovery {
     }
 }
 
-/// ACP diagnostics have a separate channel. Stop drains available bytes, then
-/// ends after a short poll even if a descendant still owns the pipe.
-private final class AgentDiagnosticsReader: @unchecked Sendable {
-    private let completion: Task<Void, Never>
-
-    private final class StopFlag: @unchecked Sendable {
-        let lock = NSLock()
-        var stopped = false
-        var deadline: ContinuousClock.Instant?
-        func stop() {
-            lock.withLock {
-                stopped = true
-                if deadline == nil { deadline = .now.advanced(by: .milliseconds(500)) }
-            }
-        }
-        var value: Bool { lock.withLock { stopped } }
-        var expired: Bool { lock.withLock { deadline.map { .now >= $0 } ?? false } }
-    }
-    private let flag: StopFlag
-
-    init(handle: FileHandle, receive: @escaping @Sendable (String) -> Void) {
-        let flag = StopFlag()
-        self.flag = flag
-        completion = Task.detached {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .utility).async {
-                    defer { try? handle.close(); continuation.resume() }
-                    var buffer = Data()
-                    var bytes = [UInt8](repeating: 0, count: 4096)
-                    while true {
-                        if flag.expired { receive("\n[诊断输出在停止后仍未结束，已关闭读取]\n"); break }
-                        var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
-                        let ready = poll(&descriptor, 1, 100)
-                        if ready < 0 { if errno == EINTR { continue }; break }
-                        if ready == 0 { if flag.value { break }; continue }
-                        let count = Darwin.read(handle.fileDescriptor, &bytes, bytes.count)
-                        if count < 0 { if errno == EINTR { continue }; break }
-                        if count == 0 { break }
-                        buffer.append(contentsOf: bytes.prefix(count))
-                        while let newline = buffer.firstIndex(of: 10) {
-                            receive(String(decoding: buffer.prefix(upTo: newline), as: UTF8.self) + "\n")
-                            buffer.removeSubrange(buffer.startIndex...newline)
-                        }
-                    }
-                    if !buffer.isEmpty { receive(String(decoding: buffer, as: UTF8.self)) }
-                }
-            }
-        }
-    }
-
-    func stopAndDrain() async {
-        flag.stop()
-        await completion.value
-    }
-}
-
 // MARK: - ACP client (Zed-style Agent Client Protocol over stdio JSON-RPC)
 
 actor ACPClient {
-    private var process: Process?
-    private var diagnosticsReader: AgentDiagnosticsReader?
-    private var stdinHandle: FileHandle?
+    private var process: ACPTransport?
+    private var diagnosticsTask: Task<Void, Never>?
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
     private var nextID = 1
     private var sessionID: String?
@@ -398,100 +341,69 @@ actor ACPClient {
     func start(executable: String, arguments: [String], environment: [String: String]? = nil) throws -> AsyncStream<String> {
         try Task.checkCancellation()
         guard !terminated, process == nil else { throw ACPError.processEnded }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        process.environment = environment ?? ProcessRunner.augmentedEnvironment()
-        let inPipe = Pipe()
-        guard fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-            throw ACPError.processEnded
-        }
-        let outPipe = Pipe()
-        process.standardInput = inPipe
-        process.standardOutput = outPipe
-        let errPipe = Pipe()
-        process.standardError = errPipe
-        stdinHandle = inPipe.fileHandleForWriting
+        let process = try ACPTransport(executable: executable, arguments: arguments, cwd: cwd,
+                                       environment: environment ?? ProcessRunner.augmentedEnvironment())
         self.process = process
-        let stream = AsyncStream<String> { continuation in
-            chunkContinuation = continuation
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        chunkContinuation = continuation
+        diagnosticsTask = Task {
+            for await line in process.stderr { continuation.yield("[智能体诊断] \(line)\n") }
         }
-        try process.run()
-        // Drain diagnostics independently from the JSON-RPC response channel.
-        // A full stderr pipe otherwise prevents the agent answering initialize.
-        let diagnostics = chunkContinuation!
-        diagnosticsReader = AgentDiagnosticsReader(handle: errPipe.fileHandleForReading) {
-            diagnostics.yield("[智能体诊断] \($0)")
-        }
-        let handle = outPipe.fileHandleForReading
         Task { [weak self] in
-            var buffer = Data()
-            do {
-                for try await byte in handle.bytes {
-                    buffer.append(byte)
-                    if byte == 10 {
-                        let line = String(data: buffer, encoding: .utf8) ?? ""
-                        buffer.removeAll()
-                        await self?.handleLine(line)
-                    }
-                }
-            } catch {
-                // stream ended
-            }
+            for await line in process.stdout { await self?.handleLine(line) }
+            await process.waitForExit()
             await self?.processEnded()
-        }
-        process.terminationHandler = { [weak self] _ in
-            Task { await self?.processEnded() }
         }
         return stream
     }
 
+    private func failPending() {
+        terminated = true
+        for (_, continuation) in pending { continuation.resume(throwing: ACPError.processEnded) }
+        pending.removeAll()
+    }
+
     private func processEnded() async {
-        if !terminated {
-            terminated = true
-            for (_, cont) in pending { cont.resume(throwing: ACPError.processEnded) }
-            pending.removeAll()
-        }
-        await diagnosticsReader?.stopAndDrain()
+        failPending()
+        await diagnosticsTask?.value
         chunkContinuation?.finish()
     }
 
     func shutdown() async {
-        if process?.isRunning == true { process?.terminate() }
-        try? stdinHandle?.close()
+        // Wake pending requests before awaiting cleanup. Writes poll a separate
+        // descriptor queue, so Stop can enter this actor under backpressure.
+        failPending()
+        await process?.shutdown()
         await processEnded()
     }
 
-    private func send(_ value: JSONValue) {
-        guard !terminated, let stdinHandle else { return }
+    private func send(_ value: JSONValue) async throws {
+        guard !terminated, let process else { throw ACPError.processEnded }
         var data = value.serialized()
         data.append(0x0A)
-        try? stdinHandle.write(contentsOf: data)
+        try await process.write(data)
     }
 
     private func request(method: String, params: JSONValue) async throws -> JSONValue {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            guard !terminated, stdinHandle != nil else { throw ACPError.processEnded }
+            guard !terminated, process != nil else { throw ACPError.processEnded }
             let id = nextID
             nextID += 1
             return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<JSONValue, Error>) in
                 pending[id] = cont
-                send(.object([
-                    "jsonrpc": .string("2.0"), "id": .int(id),
-                    "method": .string(method), "params": params,
-                ]))
+                Task {
+                    do {
+                        try await send(.object([
+                            "jsonrpc": .string("2.0"), "id": .int(id),
+                            "method": .string(method), "params": params,
+                        ]))
+                    } catch { await shutdown() }
+                }
             }
         } onCancel: {
             Task { await self.shutdown() }
         }
-    }
-
-    private func notify(method: String, params: JSONValue) {
-        send(.object([
-            "jsonrpc": .string("2.0"), "method": .string(method), "params": params,
-        ]))
     }
 
     /// Models and dependent thought levels are configured before any prompt.
@@ -548,7 +460,7 @@ actor ACPClient {
             "clientInfo": .object(["name": .string("code-workbench"), "version": .string("3.0.0")]),
             "capabilities": .object(["experimentalApi": .bool(false)]),
         ]))
-        send(.object(["method": .string("initialized")]))
+        try await send(.object(["method": .string("initialized")]))
         var options = AgentModelOptions()
         var cursor: JSONValue = .null
         repeat {
@@ -622,7 +534,7 @@ actor ACPClient {
         if let method, let idValue, idValue != .null {
             // File and permission grants belong only to the initialized session.
             guard let sessionID, obj["params"]?["sessionId"].stringValue == sessionID else {
-                send(.object(["jsonrpc": .string("2.0"), "id": idValue,
+                try? await send(.object(["jsonrpc": .string("2.0"), "id": idValue,
                     "error": .object(["code": .int(-32000), "message": .string("无效的智能体会话")])]))
                 return
             }
@@ -676,11 +588,11 @@ actor ACPClient {
     }
 
     private func handleAgentRequest(method: String, params: JSONValue, id: JSONValue) async {
-        func respond(result: JSONValue) {
-            send(.object(["jsonrpc": .string("2.0"), "id": id, "result": result]))
+        func respond(result: JSONValue) async {
+            try? await send(.object(["jsonrpc": .string("2.0"), "id": id, "result": result]))
         }
-        func respondError(code: Int, message: String) {
-            send(.object([
+        func respondError(code: Int, message: String) async {
+            try? await send(.object([
                 "jsonrpc": .string("2.0"), "id": id,
                 "error": .object(["code": .int(code), "message": .string(message)]),
             ]))
@@ -688,17 +600,17 @@ actor ACPClient {
         switch method {
         case "fs/read_text_file":
             guard let path = params["path"].stringValue, let contained = containedPath(path) else {
-                respondError(code: -32000, message: "当前会话不允许文件访问")
+                await respondError(code: -32000, message: "当前会话不允许文件访问")
                 return
             }
             let allowed = await permissionHandler("读取文件", contained)
             guard !terminated else { return }
             guard allowed else {
-                respondError(code: -32000, message: "用户拒绝了读取")
+                await respondError(code: -32000, message: "用户拒绝了读取")
                 return
             }
             guard let text = try? String(contentsOfFile: contained, encoding: .utf8) else {
-                respondError(code: -32000, message: "无法读取文件")
+                await respondError(code: -32000, message: "无法读取文件")
                 return
             }
             var resultText = text
@@ -707,16 +619,16 @@ actor ACPClient {
                 let slice = lines.dropFirst(line - 1).prefix(limit)
                 resultText = slice.joined(separator: "\n")
             }
-            respond(result: .object(["content": .string(resultText)]))
+            await respond(result: .object(["content": .string(resultText)]))
         case "fs/write_text_file":
             guard let path = params["path"].stringValue, let contained = containedPath(path),
                   let content = params["content"].stringValue else {
-                respondError(code: -32000, message: "当前会话不允许文件访问")
+                await respondError(code: -32000, message: "当前会话不允许文件访问")
                 return
             }
             let allowed = await permissionHandler("写入文件", (contained as NSString).replacingOccurrences(of: cwd, with: "."))
             guard allowed, !terminated else {
-                respondError(code: -32000, message: "用户拒绝了写入")
+                await respondError(code: -32000, message: "用户拒绝了写入")
                 return
             }
             do {
@@ -725,9 +637,9 @@ actor ACPClient {
                     withIntermediateDirectories: true)
                 try content.write(toFile: contained, atomically: true, encoding: .utf8)
                 _ = content
-                respond(result: .object([:]))
+                await respond(result: .object([:]))
             } catch {
-                respondError(code: -32000, message: "写入失败: \(error.localizedDescription)")
+                await respondError(code: -32000, message: "写入失败: \(error.localizedDescription)")
             }
         case "session/request_permission":
             let toolCall = params["toolCall"]
@@ -735,19 +647,19 @@ actor ACPClient {
             let allowed = await permissionHandler(title, AgentLaunchOptions.permissionDetail(toolCall))
             guard !terminated else { return }
             if allowed, let optionID = AgentLaunchOptions.permissionOption(in: params["options"], fullAccess: fullAccess) {
-                respond(result: .object([
+                await respond(result: .object([
                     "outcome": .object(["outcome": .string("selected"), "optionId": .string(optionID)]),
                 ]))
             } else {
                 if allowed {
                     chunkContinuation?.yield("权限未授予：智能体未提供可用于本次审批的选项；询问模式不会代选永久授权。\n")
                 }
-                respond(result: .object([
+                await respond(result: .object([
                     "outcome": .object(["outcome": .string("cancelled")]),
                 ]))
             }
         default:
-            respondError(code: -32601, message: "客户端不支持的方法: \(method)")
+            await respondError(code: -32601, message: "客户端不支持的方法: \(method)")
         }
     }
 }
@@ -991,7 +903,7 @@ actor APIClient {
         request.timeoutInterval = TimeInterval(max(config.timeout, 1))
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let temp = ConfutionConstants.temperature
-        let maxTokens = ConfutionConstants.maxTokensPerRequest
+        let maxTokens = min(max(config.maxOutputTokens, 1), ConfutionConstants.maxTokensPerRequest)
 
         switch config.provider {
         case "Google Gemini":
@@ -1004,7 +916,11 @@ actor APIClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             try checkStatus(response)
             guard let json = JSONValue(data: data) else { throw APIClientError.other("响应不是 JSON") }
-            return json["candidates"][0]["content"]["parts"][0]["text"].stringValue ?? ""
+            try requireCompletion(json["candidates"][0]["finishReason"], allowed: ["STOP"], provider: config.provider)
+            guard case .array(let parts) = json["candidates"][0]["content"]["parts"] else {
+                throw APIClientError.other("Gemini 响应缺少文本")
+            }
+            return try completedText(parts.compactMap { $0["text"].stringValue }.joined())
         case "Anthropic Claude":
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             if !config.apiKey.isEmpty { request.setValue(config.apiKey, forHTTPHeaderField: "x-api-key") }
@@ -1018,10 +934,11 @@ actor APIClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             try checkStatus(response)
             guard let json = JSONValue(data: data) else { throw APIClientError.other("响应不是 JSON") }
+            try requireCompletion(json["stop_reason"], allowed: ["end_turn", "stop_sequence"], provider: config.provider)
             if case .array(let blocks) = json["content"] {
-                return blocks.compactMap { $0["text"].stringValue }.joined()
+                return try completedText(blocks.compactMap { $0["text"].stringValue }.joined())
             }
-            return ""
+            throw APIClientError.other("Claude 响应缺少文本")
         case "Ollama（本机）":
             let body: JSONValue = .object([
                 "model": .string(config.model.isEmpty ? "llama3.1" : config.model),
@@ -1033,7 +950,9 @@ actor APIClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             try checkStatus(response)
             guard let json = JSONValue(data: data) else { throw APIClientError.other("响应不是 JSON") }
-            return json["response"].stringValue ?? ""
+            guard json["done"] == .bool(true) else { throw APIClientError.other("Ollama 回复尚未完成，未接受部分结果") }
+            try requireCompletion(json["done_reason"], allowed: ["stop"], provider: config.provider)
+            return try completedText(json["response"].stringValue ?? "")
         default: // OpenAI-compatible chat-completions services
             if !config.apiKey.isEmpty {
                 request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
@@ -1048,13 +967,27 @@ actor APIClient {
             let (data, response) = try await URLSession.shared.data(for: request)
             try checkStatus(response)
             guard let json = JSONValue(data: data) else { throw APIClientError.other("响应不是 JSON") }
+            try requireCompletion(json["choices"][0]["finish_reason"], allowed: ["stop"], provider: config.provider)
             let content = json["choices"][0]["message"]["content"]
-            if let text = content.stringValue { return text }
+            if let text = content.stringValue { return try completedText(text) }
             if case .array(let parts) = content {
-                return parts.compactMap { $0["text"].stringValue }.joined()
+                return try completedText(parts.compactMap { $0["text"].stringValue }.joined())
             }
-            return ""
+            throw APIClientError.other("API 响应缺少文本")
         }
+    }
+
+    private func requireCompletion(_ reason: JSONValue, allowed: Set<String>, provider: String) throws {
+        guard let value = reason.stringValue, allowed.contains(value) else {
+            throw APIClientError.other("\(provider) 回复未完整结束：\(reason.stringValue ?? "缺少结束状态")，未接受部分结果")
+        }
+    }
+
+    private func completedText(_ text: String) throws -> String {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw APIClientError.other("模型未返回文本")
+        }
+        return text
     }
 
     private func checkStatus(_ response: URLResponse) throws {

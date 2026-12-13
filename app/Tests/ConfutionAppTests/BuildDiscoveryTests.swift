@@ -16,6 +16,7 @@ private struct BuildFixture {
         try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "let original = 1\n".write(to: source, atomically: true, encoding: .utf8)
     }
+    var compiler: ProjectCompilation { ProjectCompilation(journalRoot: root.appendingPathComponent("journals")) }
     var file: SourceFileRef { .init(relativePath: "File.swift", absolutePath: source.path, size: 0) }
     func directory(_ path: String) throws {
         try FileManager.default.createDirectory(at: root.appendingPathComponent(path), withIntermediateDirectories: true)
@@ -67,7 +68,7 @@ private struct BuildFixture {
     exit 0
     """)
     var settings = BuildValidationSettings(); settings.requireBuild = true
-    let result = await ProjectCompilation().validate(code: "let candidate = 2\n", file: fixture.file,
+    let result = await fixture.compiler.validate(code: "let candidate = 2\n", file: fixture.file,
         root: fixture.source.deletingLastPathComponent().path, executable: builder, settings: settings)
     #expect(result.accepted && result.buildVerified, "\(result.detail)")
     #expect(try String(contentsOf: fixture.root.appendingPathComponent("observed.txt"), encoding: .utf8) == "let candidate = 2\n")
@@ -81,7 +82,7 @@ private struct BuildFixture {
     settings.requireBuild = true
     settings.customCommand = "/bin/cat Sources/Feature/File.swift > observed.txt; printf 'fixture build rejected' >&2; exit 7"
     settings.workingDirectory = fixture.root.path
-    let result = await ProjectCompilation().validate(code: "let rejected = 2\n", file: fixture.file,
+    let result = await fixture.compiler.validate(code: "let rejected = 2\n", file: fixture.file,
         root: fixture.root.path, settings: settings)
     #expect(!result.accepted && !result.buildVerified)
     #expect(result.detail.contains("fixture build rejected"))
@@ -92,10 +93,10 @@ private struct BuildFixture {
 @Test func missingBuildTargetIsNeverReportedAsVerified() async throws {
     let fixture = try BuildFixture(); defer { fixture.remove() }
     var strict = BuildValidationSettings(); strict.requireBuild = true
-    let rejected = await ProjectCompilation().validate(code: "let candidate = 2", file: fixture.file,
+    let rejected = await fixture.compiler.validate(code: "let candidate = 2", file: fixture.file,
         root: fixture.root.path, settings: strict)
     #expect(!rejected.accepted && !rejected.buildVerified)
-    let preview = await ProjectCompilation().validate(code: "let candidate = 2", file: fixture.file,
+    let preview = await fixture.compiler.validate(code: "let candidate = 2", file: fixture.file,
         root: fixture.root.path, settings: .init())
     #expect(preview.accepted && !preview.buildVerified)
     #expect(preview.detail.contains("未验证"))
@@ -114,7 +115,7 @@ private struct BuildFixture {
     exit 0
     """)
     var settings = BuildValidationSettings(); settings.requireBuild = true; settings.scheme = "Desktop"
-    let result = await ProjectCompilation().validate(code: "let candidate = 2", file: fixture.file,
+    let result = await fixture.compiler.validate(code: "let candidate = 2", file: fixture.file,
         root: fixture.root.path, executable: builder, settings: settings)
     #expect(result.accepted && result.buildVerified, "\(result.detail)")
     let args = try String(contentsOf: fixture.root.appendingPathComponent("arguments.txt"), encoding: .utf8)
@@ -130,7 +131,7 @@ private struct BuildFixture {
     var settings = BuildValidationSettings(); settings.requireBuild = true
     settings.workingDirectory = fixture.root.path
     settings.customCommand = "/bin/cat Sources/Feature/File.swift Sources/Feature/Second.swift > observed-batch.txt"
-    let result = await ProjectCompilation().validateCandidates(candidates: [
+    let result = await fixture.compiler.validateCandidates(candidates: [
         fixture.source.path: "let candidateFirst = 2\n", second.path: "let candidateSecond = 3\n"
     ], root: fixture.root.path, settings: settings)
     #expect(result.accepted && result.buildVerified, "\(result.detail)")
@@ -145,7 +146,7 @@ private struct BuildFixture {
     var settings = BuildValidationSettings(); settings.requireBuild = true
     settings.workingDirectory = fixture.root.path
     settings.customCommand = "printf 'external edit' > Sources/Feature/File.swift"
-    let result = await ProjectCompilation().validate(code: "let candidate = 2", file: fixture.file,
+    let result = await fixture.compiler.validate(code: "let candidate = 2", file: fixture.file,
         root: fixture.root.path, settings: settings)
     #expect(!result.accepted && !result.buildVerified)
     #expect(result.detail.contains("其他程序修改"))
@@ -159,7 +160,7 @@ private struct BuildFixture {
     settings.customCommand = "printf 'started' > started.txt; /bin/sleep 10"
     let immutable = settings
     let run = Task {
-        await ProjectCompilation().validate(code: "let candidate = 2", file: fixture.file,
+        await fixture.compiler.validate(code: "let candidate = 2", file: fixture.file,
             root: fixture.root.path, settings: immutable)
     }
     for _ in 0..<300 {

@@ -188,7 +188,7 @@ enum FileScanner {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let inXcassets = relative.contains(".xcassets")
             let safety: String
-            if ConfutionConstants.stegoLowSafetyExtensions.contains(ext) || inXcassets {
+            if [".json", ".lottie", ".tgs", ".plist", ".svga"].contains(ext) || ConfutionConstants.stegoLowSafetyExtensions.contains(ext) || inXcassets {
                 safety = "风险"
             } else if ConfutionConstants.stegoSafeExtensionsManager.contains(ext) {
                 safety = "安全"
@@ -218,7 +218,7 @@ enum FileScanner {
 // MARK: - Swift class names (extract_class_names @0x100ca6730)
 
 enum SwiftClassScanner {
-    struct FoundClass: Hashable {
+    struct FoundClass: Hashable, Sendable {
         let name: String
         let file: String
     }
@@ -323,7 +323,7 @@ enum OCMethodScanner {
 // MARK: - Pod rename (execute_rename @0x100bff014)
 
 enum PodScanner {
-    struct PodInfo: Identifiable, Hashable {
+    struct PodInfo: Identifiable, Hashable, Sendable {
         var id: String { name }
         let name: String
         let type: String // 本地 / 远程
@@ -377,7 +377,7 @@ enum PodScanner {
 // MARK: - Code injection (base_strategy.__init__ @0x100443498)
 
 enum CodeInjector {
-    struct Settings {
+    struct Settings: Sendable {
         var ratio: Int = ConfutionConstants.injectionRatioDefault
         var complexity: Int = ConfutionConstants.injectionComplexityDefault
         var position: String = "方法开始"
@@ -547,10 +547,19 @@ enum StegoCore {
         return allocation
     }
 
-    static func carrierPayload(totalChunks: Int, chunks: [(id: Int, data: Data)]) -> Data {
+    static func carrierPayload(totalChunks: Int, chunks: [(id: Int, data: Data)]) throws -> Data {
+        guard totalChunks > 0, UInt32(exactly: totalChunks) != nil,
+              UInt16(exactly: chunks.count) != nil, chunks.count <= totalChunks else {
+            throw StegoError.invalidChunks
+        }
+        var ids = Set<Int>()
+        for chunk in chunks {
+            guard chunk.id >= 0, chunk.id < totalChunks, ids.insert(chunk.id).inserted,
+                  UInt32(exactly: chunk.data.count) != nil else { throw StegoError.invalidChunks }
+        }
         var payload = Data(ConfutionConstants.stegoMarker)
         payload.append(contentsOf: be32(UInt32(totalChunks)))
-        payload.append(contentsOf: be16(UInt16(min(chunks.count, Int(UInt16.max)))))
+        payload.append(contentsOf: be16(UInt16(chunks.count)))
         for chunk in chunks {
             payload.append(contentsOf: be32(UInt32(chunk.id)))
             payload.append(contentsOf: be32(UInt32(chunk.data.count)))
@@ -560,59 +569,98 @@ enum StegoCore {
         return payload
     }
 
-    /// Returns chunks and the total declared in the footer appended to a carrier file.
+    /// Legacy carrier bytes are unchanged. A candidate must describe a complete
+    /// footer ending at EOF and pass its CRC, so marker bytes inside a chunk
+    /// cannot be mistaken for the outer header.
     static func extractChunks(from data: Data) throws -> (chunks: [(id: Int, data: Data)], total: Int) {
         let bytes = [UInt8](data)
-        guard bytes.count >= 8 else { throw StegoError.noMarker }
-        // rfind marker (embed_to_file checks for an old marker first)
-        var markerStart: Int? = nil
         let marker = ConfutionConstants.stegoMarker
-        var i = bytes.count - marker.count
-        while i >= 0 {
-            if Array(bytes[i..<(i + marker.count)]) == marker { markerStart = i; break }
-            i -= 1
+        guard bytes.count >= marker.count else { throw StegoError.noMarker }
+        var sawMarker = false
+        var lastError: any Error = StegoError.truncated
+        for start in 0...(bytes.count - marker.count) {
+            guard bytes[start..<(start + marker.count)].elementsEqual(marker) else { continue }
+            sawMarker = true
+            do { return try parseCarrier(bytes, start: start) }
+            catch { lastError = error }
         }
-        guard let start = markerStart else { throw StegoError.noMarker }
-        var cursor = start + marker.count
-        guard bytes.count >= cursor + 6 else { throw StegoError.truncated }
+        if sawMarker { throw lastError }
+        throw StegoError.noMarker
+    }
+
+    private static func parseCarrier(_ bytes: [UInt8], start: Int) throws -> (chunks: [(id: Int, data: Data)], total: Int) {
+        var cursor = start + ConfutionConstants.stegoMarker.count
+        guard bytes.count - cursor >= 10 else { throw StegoError.truncated }
         let total = Int(readBE32(bytes, at: cursor)); cursor += 4
         let count = Int(readBE16(bytes, at: cursor)); cursor += 2
-        var chunks: [(Int, Data)] = []
+        guard total > 0, count <= total else { throw StegoError.invalidChunks }
+        var chunks: [(id: Int, data: Data)] = []
+        var ids = Set<Int>()
         for _ in 0..<count {
-            guard bytes.count >= cursor + 8 else { throw StegoError.truncated }
+            guard bytes.count - cursor >= 12 else { throw StegoError.truncated }
             let id = Int(readBE32(bytes, at: cursor)); cursor += 4
             let length = Int(readBE32(bytes, at: cursor)); cursor += 4
-            guard bytes.count >= cursor + length else { throw StegoError.truncated }
+            guard length <= bytes.count - cursor - 4 else { throw StegoError.truncated }
+            guard id < total, ids.insert(id).inserted else { throw StegoError.invalidChunks }
             chunks.append((id, Data(bytes[cursor..<(cursor + length)])))
             cursor += length
+        }
+        guard bytes.count - cursor == 4 else { throw StegoError.truncated }
+        guard crc32(Data(bytes[start..<cursor])) == readBE32(bytes, at: cursor) else {
+            throw StegoError.checksumMismatch
         }
         return (chunks, total)
     }
 
+    static func reassemble(carriers: [(chunks: [(id: Int, data: Data)], total: Int)],
+                           key: String, decompress: Bool, decrypt: Bool,
+                           expectedSHA256: String? = nil, expectedOriginalSize: Int? = nil) throws -> Data {
+        guard let total = carriers.first?.total, total > 0,
+              carriers.allSatisfy({ $0.total == total }) else { throw StegoError.invalidChunks }
+        let chunks = carriers.flatMap(\.chunks)
+        guard chunks.count == total else { throw StegoError.invalidChunks }
+        let data = try reassemble(chunks: chunks, key: key, decompress: decompress, decrypt: decrypt)
+        if let expectedSHA256, sha256Hex(of: data).caseInsensitiveCompare(expectedSHA256) != .orderedSame {
+            throw StegoError.digestMismatch
+        }
+        if let expectedOriginalSize, data.count != expectedOriginalSize { throw StegoError.digestMismatch }
+        return data
+    }
+
+    /// Convenience for callers with a complete in-memory chunk set. Carrier
+    /// extraction must use the overload retaining each declared total.
     static func reassemble(chunks: [(id: Int, data: Data)], key: String, decompress: Bool, decrypt: Bool) throws -> Data {
         let sorted = chunks.sorted { $0.id < $1.id }
+        guard !sorted.isEmpty, sorted.enumerated().allSatisfy({ $0.offset == $0.element.id }) else {
+            throw StegoError.invalidChunks
+        }
         var data = Data()
         for chunk in sorted { data.append(chunk.data) }
-        if decrypt {
-            data = xorCrypt(data: data, key: key)
-        }
+        if decrypt { data = xorCrypt(data: data, key: key) }
         if decompress {
             guard let d = zlibDecompress(data) else { throw StegoError.decompressFailed }
             data = d
         }
         return data
     }
+
 }
 
 enum StegoError: Error, LocalizedError {
     case noMarker
     case truncated
+    case invalidChunks
+    case checksumMismatch
+    case digestMismatch
     case compressFailed
     case decompressFailed
     var errorDescription: String? {
         switch self {
         case .noMarker: return "未找到隐写标记（该文件没有本工具写入的数据）"
         case .truncated: return "隐写数据不完整（文件可能被截断）"
+        case .invalidChunks: return "隐写分片数量、编号或总数无效（可能缺片、重复或混合负载）"
+        case .checksumMismatch: return "隐写数据 CRC 校验失败"
+        case .digestMismatch: return "提取数据与清单摘要或原始大小不一致"
         case .compressFailed: return "压缩失败"
         case .decompressFailed: return "解压失败"
         }
