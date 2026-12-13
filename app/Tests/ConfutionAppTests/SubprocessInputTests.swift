@@ -3,10 +3,11 @@ import Synchronization
 import Testing
 @testable import ConfutionApp
 
-@Test func earlyToolExitDoesNotTerminateApplicationWhileSendingInput() async {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func earlyToolExitDoesNotTerminateApplicationWhileSendingInput(startupDelay: Int) async {
     let result = await ProcessRunner.run(executable: "/bin/sh",
-        arguments: ["-c", "exit 7"], stdinData: Data(repeating: 65, count: 2 * 1_024 * 1_024),
-        timeoutSeconds: 5)
+        arguments: ["-c", "/bin/sleep \(startupDelay); exit 7"], stdinData: Data(repeating: 65, count: 2 * 1_024 * 1_024),
+        timeoutSeconds: 30)
     #expect(result.status == 7)
 }
 

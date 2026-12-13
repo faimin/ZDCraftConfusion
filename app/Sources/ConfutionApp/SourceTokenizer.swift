@@ -102,7 +102,7 @@ struct SourceTokenizer: Sendable {
         }
     }
 
-    private func countPiece(_ bytes: Data, checkCancellation: () throws -> Void) rethrows -> Int {
+    func countPiece(_ bytes: Data, checkCancellation: () throws -> Void) rethrows -> Int {
         guard bytes.count > 1 else { return bytes.count }
         var pieces = (0..<bytes.count).map {
             Piece(start: $0, end: $0 + 1, previous: $0 - 1, next: $0 + 1 < bytes.count ? $0 + 1 : -1)

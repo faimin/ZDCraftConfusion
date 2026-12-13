@@ -135,24 +135,43 @@ func directCLIReturnsDiagnosticsAndDrainsFinalOutput(kind: String) async throws 
     #expect(received == "final")
 }
 
-@Test func stoppingLineRunnerKillsTermIgnoringProcessGroup() async throws {
+@Test(.timeLimit(.minutes(1))) func stoppingLineRunnerKillsTermIgnoringProcessGroup() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-stop-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let parentMarker = root.appendingPathComponent("parent")
+    let childMarker = root.appendingPathComponent("child")
     let runner = LineStreamProcess()
-    let stream = try runner.run(executable: "/bin/sh", arguments: ["-c", "trap '' TERM; /bin/sleep 3 & printf 'ready\\n'; wait"],
-        workingDirectory: nil, environment: ProcessRunner.augmentedEnvironment())
-    for await line in stream where line == "ready" { break }
-    let stoppedAt = ContinuousClock.now
-    runner.terminate()
-    _ = await runner.waitForExit()
-    #expect(stoppedAt.duration(to: .now) < .seconds(2), "Stop must finish even when the wrapper and child ignore TERM")
+    try await withTestProcessRescue(markers: [childMarker, parentMarker]) {
+        try await withTaskCancellationHandler {
+            let stream = try runner.run(executable: "/bin/sh", arguments: ["-c", "trap '' TERM; printf '%s' $$ > '\(parentMarker.path)'; /bin/sleep 300 & printf '%s' $! > '\(childMarker.path)'; printf 'ready\\n'; wait"],
+                workingDirectory: nil, environment: ProcessRunner.augmentedEnvironment())
+            var ready = false
+            for await line in stream where line == "ready" { ready = true; break }
+            try #require(ready, "The fixture must start before cancellation is exercised")
+            let parent = try await waitForTestPID(at: parentMarker)
+            let child = try await waitForTestPID(at: childMarker)
+            let stoppedAt = ContinuousClock.now
+            runner.terminate()
+            #expect(await runner.waitForExit() == -1, "Stop must cancel the worker rather than wait for its natural exit")
+            try await waitForTestProcessExit(parent)
+            try await waitForTestProcessExit(child)
+            if ProcessTestTiming.enabled {
+                #expect(stoppedAt.duration(to: .now) < .seconds(2), "Stop must finish even when the wrapper and child ignore TERM")
+            }
+        } onCancel: { runner.terminate() }
+    }
 }
 
-@Test func acpDrainsDiagnosticsWhileWaitingForProtocolResponse() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 3])
+func acpDrainsDiagnosticsWhileWaitingForProtocolResponse(startupDelay: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("acp-pipe-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let executable = root.appendingPathComponent("fixture")
     try """
     #!/bin/sh
+    /bin/sleep \(startupDelay)
     /usr/bin/head -c 131072 /dev/zero >&2
     printf 'fixture diagnostic\\n' >&2
     read -r request
@@ -168,12 +187,13 @@ func directCLIReturnsDiagnosticsAndDrainsFinalOutput(kind: String) async throws 
     let client = ACPClient(cwd: root.path) { _, _ in false }
     let stream = try await client.start(executable: executable.path, arguments: [])
     let consumer = Task { for await chunk in stream { output.append(chunk) } }
-    let deadline = Task {
-        do { try await Task.sleep(for: .seconds(2)); await client.shutdown() } catch {}
+    let session: String
+    do { session = try await client.runPrompt("fixture") }
+    catch {
+        await client.shutdown()
+        await consumer.value
+        throw error
     }
-    var session = ""
-    do { session = try await client.runPrompt("fixture") } catch {}
-    deadline.cancel()
     await client.shutdown()
     await consumer.value
     #expect(session == "fixture-session", "Diagnostics must not block ACP responses")

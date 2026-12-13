@@ -71,30 +71,31 @@ private func modelFixture() throws -> URL {
     }
 }
 
-@Test func cancellingInferenceTerminatesRuntimePromptly() async throws {
+@Test(.timeLimit(.minutes(1))) func cancellingInferenceTerminatesRuntimePromptly() async throws {
     let directory = try modelFixture()
     defer { try? FileManager.default.removeItem(at: directory) }
     let runtime = directory.appendingPathComponent("waiting-llama")
     let marker = directory.appendingPathComponent("started")
-    try "#!/bin/sh\nprintf started > '\(marker.path)'\nexec /bin/sleep 3\n".write(to: runtime, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nprintf '%s' $$ > '\(marker.path)'\nexec /bin/sleep 300\n".write(to: runtime, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runtime.path)
     let task = Task {
         try await LocalModels.runGGUF(llamaCLI: runtime.path, modelPath: "/fixture/model.gguf", prompt: "test", maxTokens: 32)
     }
-    for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) {
-        try await Task.sleep(for: .milliseconds(10))
+    try await withTestProcessRescue(markers: [marker]) {
+        try await withOwnedTestTask(task) {
+            let pid = try await waitForTestPID(at: marker)
+            let start = ContinuousClock.now
+            task.cancel()
+            do {
+                _ = try await task.value
+                Issue.record("Cancelled inference must throw")
+            } catch {
+                #expect(error is CancellationError)
+            }
+            try await waitForTestProcessExit(pid)
+            if ProcessTestTiming.enabled { #expect(start.duration(to: .now) < .seconds(1.5)) }
+        }
     }
-    #expect(FileManager.default.fileExists(atPath: marker.path))
-    let clock = ContinuousClock()
-    let start = clock.now
-    task.cancel()
-    do {
-        _ = try await task.value
-        Issue.record("Cancelled inference must throw")
-    } catch {
-        #expect(error is CancellationError)
-    }
-    #expect(start.duration(to: clock.now) < .seconds(1.5))
 }
 
 @Test func runtimeTimeoutCannotReturnSuccessfulPartialOutput() async throws {
@@ -115,51 +116,53 @@ private func modelFixture() throws -> URL {
     #expect(result.stdout == input)
 }
 
-@Test func cancellationStopsWrapperAndItsChild() async throws {
+@Test(.timeLimit(.minutes(1))) func cancellationStopsWrapperAndItsChild() async throws {
     let directory = try modelFixture()
     defer { try? FileManager.default.removeItem(at: directory) }
     let runtime = directory.appendingPathComponent("wrapper")
     let marker = directory.appendingPathComponent("child-pid")
-    try "#!/bin/sh\n/bin/sleep 3 &\nprintf '%s' $! > '\(marker.path)'\nwait\n".write(to: runtime, atomically: true, encoding: .utf8)
+    let parentMarker = directory.appendingPathComponent("parent-pid")
+    try "#!/bin/sh\nprintf '%s' $$ > '\(parentMarker.path)'\n/bin/sleep 300 &\nprintf '%s' $! > '\(marker.path)'\nwait\n".write(to: runtime, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runtime.path)
     let task = Task { await ProcessRunner.run(executable: runtime.path, arguments: []) }
-    for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) {
-        try await Task.sleep(for: .milliseconds(10))
+    try await withTestProcessRescue(markers: [marker, parentMarker]) {
+        try await withOwnedTestTask(task) {
+            let parent = try await waitForTestPID(at: parentMarker)
+            let child = try await waitForTestPID(at: marker)
+            let start = ContinuousClock.now
+            task.cancel()
+            let result = await task.value
+            #expect(result.status == -1)
+            #expect(result.stderr.contains("Cancelled"))
+            try await waitForTestProcessExit(parent)
+            try await waitForTestProcessExit(child)
+            if ProcessTestTiming.enabled { #expect(start.duration(to: .now) < .seconds(1.5)) }
+        }
     }
-    let clock = ContinuousClock()
-    let start = clock.now
-    task.cancel()
-    _ = await task.value
-    #expect(start.duration(to: clock.now) < .seconds(1.5))
 }
 
-@Test func cancellationKillsDetachedOutputChildIgnoringTermination() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func cancellationKillsDetachedOutputChildIgnoringTermination(startupDelay: Int) async throws {
     let directory = try modelFixture()
     defer { try? FileManager.default.removeItem(at: directory) }
     let child = directory.appendingPathComponent("child")
     let wrapper = directory.appendingPathComponent("wrapper")
     let marker = directory.appendingPathComponent("pid")
-    try "#!/bin/sh\ntrap '' TERM\nprintf '%s' $$ > '\(marker.path)'\nexec /bin/sleep 10\n".write(to: child, atomically: true, encoding: .utf8)
-    try "#!/bin/sh\n'\(child.path)' >/dev/null 2>&1 &\nwait\n".write(to: wrapper, atomically: true, encoding: .utf8)
+    let parentMarker = directory.appendingPathComponent("parent-pid")
+    try "#!/bin/sh\ntrap '' TERM\n/bin/sleep \(startupDelay)\nprintf '%s' $$ > '\(marker.path)'\nexec /bin/sleep 300\n".write(to: child, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nprintf '%s' $$ > '\(parentMarker.path)'\n'\(child.path)' >/dev/null 2>&1 &\nwait\n".write(to: wrapper, atomically: true, encoding: .utf8)
     for file in [child, wrapper] {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
     }
     let task = Task { await ProcessRunner.run(executable: wrapper.path, arguments: []) }
-    defer { task.cancel() }
-    let readinessDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-    var readyPID: Int32?
-    while ContinuousClock.now < readinessDeadline {
-        if let value = try? String(contentsOf: marker, encoding: .utf8), let pid = Int32(value), pid > 0 {
-            readyPID = pid
-            break
+    try await withTestProcessRescue(markers: [marker, parentMarker]) {
+        try await withOwnedTestTask(task) {
+            let pid = try await waitForTestPID(at: marker)
+            task.cancel()
+            let result = await task.value
+            #expect(result.status == -1)
+            try await waitForTestProcessExit(pid)
+            #expect(kill(pid, 0) == -1 && errno == ESRCH)
         }
-        try await Task.sleep(for: .milliseconds(10))
     }
-    let pid = try #require(readyPID, "The child must finish publishing its PID before cancellation")
-    defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
-    task.cancel()
-    _ = await task.value
-    // Allow the system to reap an orphan killed during group cleanup.
-    for _ in 0..<50 where kill(pid, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(kill(pid, 0) == -1)
 }

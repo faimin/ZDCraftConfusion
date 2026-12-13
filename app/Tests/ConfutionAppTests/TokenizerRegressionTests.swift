@@ -65,6 +65,25 @@ private struct ReferenceBPE {
     #expect(elapsed < .seconds(3), "16 KiB piece took \(elapsed); repeated whole-array rescans exceed this budget")
 }
 
+@Test(arguments: [2, 32_768])
+func tokenizerHonorsCancellationInsidePairInitializationAndMerging(byteCount: Int) throws {
+    let tokenizer = SourceTokenizer.shared
+    #expect(tokenizer.usesExactEncoding)
+    // Two bytes need initialization + final checks. 32 KiB has 128
+    // initialization checks: require two more so the final check alone cannot
+    // hide missing merge-loop polling. No scheduling or sleeps are involved.
+    let checkpoint = byteCount == 2 ? 2 : 130
+    let bytes = Data(repeating: 97, count: byteCount)
+    var checks = 0
+    #expect(throws: CancellationError.self) {
+        _ = try tokenizer.countPiece(bytes) {
+            checks += 1
+            if checks == checkpoint { throw CancellationError() }
+        }
+    }
+    #expect(checks == checkpoint)
+}
+
 @Test func sourceChunkerRejectsCancelledTokenCounting() async {
     let task = Task { () -> Bool in
         withUnsafeCurrentTask { $0?.cancel() }
@@ -77,9 +96,8 @@ private struct ReferenceBPE {
     #expect(await task.value)
 }
 
-@Test func tokenizerCancelsDuringLargeLexicalPiece() async {
+@Test(.timeLimit(.minutes(1))) func tokenizerCancelsDuringLargeLexicalPiece() async throws {
     _ = SourceTokenizer.shared // Exclude vocabulary loading from cancellation latency.
-    let started = ContinuousClock.now
     let task = Task.detached { () -> Bool in
         do {
             _ = try SourceTokenizer.shared.countCheckingCancellation(String(repeating: "a", count: 1_048_576))
@@ -87,8 +105,11 @@ private struct ReferenceBPE {
         } catch is CancellationError { return true }
         catch { return false }
     }
-    try? await Task.sleep(for: .milliseconds(20))
-    task.cancel()
-    #expect(await task.value)
-    #expect(started.duration(to: .now) < .seconds(2))
+    try await withOwnedTestTask(task) {
+        try await Task.sleep(for: .milliseconds(20))
+        let cancelledAt = ContinuousClock.now
+        task.cancel()
+        #expect(await task.value, "Cancellation must throw rather than return a partial token count")
+        if ProcessTestTiming.enabled { #expect(cancelledAt.duration(to: .now) < .seconds(2)) }
+    }
 }

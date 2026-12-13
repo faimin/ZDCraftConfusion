@@ -108,46 +108,54 @@ private struct ShutdownFixture {
     }
     func pids() async throws -> [Int32] {
         let url = root.appendingPathComponent("pids")
-        for _ in 0..<200 {
+        while true {
+            try Task.checkCancellation()
             if let value = try? String(contentsOf: url, encoding: .utf8), value.split(separator: "\n").count == 2 {
                 return value.split(separator: "\n").compactMap { Int32($0) }
             }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw CocoaError(.fileReadNoSuchFile)
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
-@Test(arguments: [false, true])
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func acpShutdownAwaitsDeathEvenWhenInputIsBlocked(blockInput: Bool) async throws {
     let fixture = try ShutdownFixture(blockInput: blockInput)
     defer { fixture.remove() }
     let client = ACPClient(cwd: fixture.root.path) { _, _ in false }
-    _ = try await client.start(executable: fixture.python,
-                               arguments: [fixture.root.appendingPathComponent("fixture.py").path] + (blockInput ? ["--block"] : []))
-    let pids = try await fixture.pids()
-    defer { for pid in pids { kill(pid, SIGKILL) } }
-    var prompt: Task<Void, Never>?
-    if blockInput {
-        _ = try await client.prepareSession()
-        prompt = Task { _ = try? await client.runPrompt(String(repeating: "X", count: 4_000_000)) }
-        try await Task.sleep(for: .milliseconds(150))
+    try await withACPTestClient(client) {
+        _ = try await client.start(executable: fixture.python,
+                                   arguments: [fixture.root.appendingPathComponent("fixture.py").path] + (blockInput ? ["--block"] : []))
+        let pids = try await fixture.pids()
+        defer { for pid in pids { kill(pid, SIGKILL) } }
+        var prompt: Task<Void, Never>?
+        if blockInput {
+            _ = try await client.prepareSession()
+            prompt = Task { _ = try? await client.runPrompt(String(repeating: "X", count: 4_000_000)) }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        // An external watchdog makes regressions fail instead of hanging the suite.
+        let rescued = Mutex(false)
+        let rescue = Task.detached {
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            guard !Task.isCancelled else { return }
+            rescued.withLock { $0 = true }
+            for pid in pids { kill(pid, SIGKILL) }
+        }
+        defer { rescue.cancel() }
+        let started = ContinuousClock.now
+        await client.shutdown()
+        let elapsed = started.duration(to: .now)
+        if ProcessTestTiming.enabled { #expect(elapsed < .seconds(1.5)) }
+        #expect(kill(pids[0], 0) == -1 && errno == ESRCH, "shutdown must await OS process exit")
+        try await waitForTestProcessExit(pids[1])
+        #expect(kill(pids[1], 0) == -1 && errno == ESRCH, "owned child must stop too")
+        rescue.cancel()
+        await rescue.value
+        #expect(!rescued.withLock { $0 }, "Shutdown must finish without the external rescue killing its processes")
+        await prompt?.value
     }
-    // An external watchdog makes regressions fail instead of hanging the suite.
-    let rescue = Task.detached {
-        try? await Task.sleep(for: .seconds(2))
-        if !Task.isCancelled { for pid in pids { kill(pid, SIGKILL) } }
-    }
-    let started = ContinuousClock.now
-    await client.shutdown()
-    let elapsed = started.duration(to: .now)
-    #expect(elapsed < .seconds(1.5), "Shutdown was rescued by the external watchdog")
-    #expect(kill(pids[0], 0) == -1 && errno == ESRCH, "shutdown must await OS process exit")
-    for _ in 0..<100 where kill(pids[1], 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(kill(pids[1], 0) == -1 && errno == ESRCH, "owned child must stop too")
-    rescue.cancel()
-    await prompt?.value
 }
 
 @Test func concurrentACPClientsKeepInputAndExitWorkersAvailable() async throws {
