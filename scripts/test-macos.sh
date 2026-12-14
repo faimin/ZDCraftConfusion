@@ -18,7 +18,7 @@ xcrun --sdk macosx clang -Wall -Wextra -Werror -target "$arch-apple-macosx15.0" 
   "$root/scripts/macos-test-runner.c" -o "$runner"
 codesign --force --sign - --identifier com.confution.tests.runner "$runner"
 codesign --verify --strict "$runner"
-lipo -verify_arch "$arch" "$runner"
+lipo "$runner" -verify_arch "$arch"
 python3 "$root/scripts/tests/test-macos-runner.py" "$runner" "$arch"
 
 # Support both SwiftPM's combined test bundle and SwiftBuild's per-target
@@ -40,7 +40,7 @@ for package in "$root" "$root/app"; do
   fi
   for bundle in "${bundles[@]}"; do
     executable="$bundle/Contents/MacOS/$(basename "$bundle" .xctest)"
-    lipo -verify_arch "$arch" "$executable"
+    lipo "$executable" -verify_arch "$arch"
     echo "Running macOS tests: $executable ($arch)"
     # Test suites launch compilers, Git fixtures and CPU-heavy image operations.
     # Run independent tests serially so those workloads cannot consume one
