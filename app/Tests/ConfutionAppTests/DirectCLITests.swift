@@ -9,8 +9,8 @@ private final class CollectedOutput: @unchecked Sendable {
     var text: String { lock.withLock { value } }
 }
 
-@Test(arguments: ["codex", "claude"])
-func directAgentReceivesLargePromptThroughClosedStdin(kind: String) async throws {
+@Test(.timeLimit(.minutes(1)), arguments: ["codex", "claude"], [0, 6])
+func directAgentReceivesLargePromptThroughClosedStdin(kind: String, startupDelay: Int) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("cli-stdin-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -18,20 +18,22 @@ func directAgentReceivesLargePromptThroughClosedStdin(kind: String) async throws
     try """
     #!/bin/sh
     printf '%s\\n' "$@" > args.txt
+    /bin/sleep \(startupDelay)
     /bin/cat > prompt.txt
     """.write(to: executable, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
     let prompt = String(repeating: "源码\n`literal` $(untouched) \"value\"\n", count: 6000)
     let runner = LineStreamProcess()
-    let deadline = Task { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { runner.terminate() } }
-    defer { deadline.cancel() }
-    let status: Int32
-    if kind == "codex" {
-        status = await DirectCLI.runCodexExec(binary: executable.path, cwd: root.path, prompt: prompt, runner: runner, onText: { _ in })
-    } else {
-        status = await DirectCLI.runClaudeExec(binary: executable.path, cwd: root.path, prompt: prompt, runner: runner, onText: { _ in })
-    }
-    #expect(status == 0)
+    // This checks stdin delivery and EOF, not shared-runner startup latency.
+    // The test time limit cancels and joins the runner before fixture cleanup.
+    let status: Int32 = await withTaskCancellationHandler {
+        if kind == "codex" {
+            return await DirectCLI.runCodexExec(binary: executable.path, cwd: root.path, prompt: prompt, runner: runner, onText: { _ in })
+        } else {
+            return await DirectCLI.runClaudeExec(binary: executable.path, cwd: root.path, prompt: prompt, runner: runner, onText: { _ in })
+        }
+    } onCancel: { runner.terminate() }
+    try #require(status == 0)
     #expect(try String(contentsOf: root.appendingPathComponent("prompt.txt"), encoding: .utf8) == prompt)
     let args = try String(contentsOf: root.appendingPathComponent("args.txt"), encoding: .utf8)
     #expect(!args.contains("untouched"))
