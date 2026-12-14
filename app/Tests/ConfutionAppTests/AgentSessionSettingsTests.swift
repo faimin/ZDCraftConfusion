@@ -5,11 +5,11 @@ import Testing
 struct ACPFixture {
     let root: URL
     let script: URL
-    init(legacy: Bool = false) throws {
+    init(legacy: Bool = false, startupDelay: Int = 0) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("agent-settings-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         script = root.appendingPathComponent("fixture.py")
-        try #"""
+        let program = #"""
         import json, sys
         legacy = "--legacy" in sys.argv
         current_model = "model-a"
@@ -60,23 +60,25 @@ struct ACPFixture {
                     continue
                 result = {"stopReason":"end_turn"}
             send({"jsonrpc":"2.0", "id":request["id"], "result":result})
-        """#.write(to: script, atomically: true, encoding: .utf8)
+        """#
+        try ("import time; time.sleep(\(startupDelay))\n" + program).write(to: script, atomically: true, encoding: .utf8)
     }
     func remove() { try? FileManager.default.removeItem(at: root) }
     var python: String { ProcessRunner.which("python3") ?? "/usr/bin/python3" }
 }
 
-@Test func acpApprovesOpaquePermissionOptionByKind() async throws {
-    let fixture = try ACPFixture()
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func acpApprovesOpaquePermissionOptionByKind(startupDelay: Int) async throws {
+    let fixture = try ACPFixture(startupDelay: startupDelay)
     defer { fixture.remove() }
     let client = ACPClient(cwd: fixture.root.path) { _, _ in true }
-    _ = try await client.start(executable: fixture.python, arguments: [fixture.script.path])
-    let timeout = Task { try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { await client.shutdown() } }
-    var succeeded = false
-    do { _ = try await client.runPrompt("fixture"); succeeded = true } catch {}
-    timeout.cancel()
-    await client.shutdown()
-    #expect(succeeded, "Full access must select the advertised allow_always optionId, even when the ID is opaque")
+    try await withACPTestClient(client) {
+        _ = try await client.start(executable: fixture.python, arguments: [fixture.script.path])
+        _ = try await client.runPrompt("fixture")
+    }
+    let reply = try #require(JSONValue(data: Data(contentsOf: fixture.root.appendingPathComponent("permission.json"))))
+    #expect(reply["result"]["outcome"]["optionId"] == .string("opaque-persist"),
+            "Full access must select the advertised allow_always optionId, even when the ID is opaque")
 }
 
 @Test func acpSetsModelThenDependentEffortBeforePrompt() async throws {

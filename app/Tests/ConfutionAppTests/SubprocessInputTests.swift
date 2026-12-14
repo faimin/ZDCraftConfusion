@@ -11,13 +11,18 @@ func earlyToolExitDoesNotTerminateApplicationWhileSendingInput(startupDelay: Int
     #expect(result.status == 7)
 }
 
-@Test func streamingToolDoesNotRetainDuplicateTranscript() async {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func streamingToolDoesNotRetainDuplicateTranscript(startupDelay: Int) async {
     let lines = Mutex<[String]>([])
+    let diagnostics = Mutex<[String]>([])
     let result = await ManagedSubprocess.run(executable: "/bin/sh",
-        arguments: ["-c", "printf 'first\\nsecond\\n'; printf 'diagnostic\\n' >&2"],
-        workingDirectory: nil, environment: nil, stdinData: nil, timeoutSeconds: 5,
-        retainOutput: false, onStdoutLine: { line in lines.withLock { $0.append(line) } })
+        arguments: ["-c", "/bin/sleep \(startupDelay); printf 'first\\nsecond\\n'; printf 'diagnostic\\n' >&2"],
+        workingDirectory: nil, environment: nil, stdinData: nil, timeoutSeconds: 0,
+        retainOutput: false,
+        onStdoutLine: { line in lines.withLock { $0.append(line) } },
+        onStderrLine: { line in diagnostics.withLock { $0.append(line) } })
     #expect(result.status == 0)
     #expect(result.stdout.isEmpty && result.stderr.isEmpty)
     #expect(lines.withLock { $0 } == ["first", "second"])
+    #expect(diagnostics.withLock { $0 } == ["diagnostic"])
 }

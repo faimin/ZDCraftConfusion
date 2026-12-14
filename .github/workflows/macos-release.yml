@@ -17,11 +17,15 @@ concurrency:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x86_64]
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
     defaults:
       run:
         working-directory: app
@@ -39,15 +43,19 @@ jobs:
         with:
           node-version: '24'
           check-latest: true
-      - name: Check toolchain and run host tests
+      - name: Check toolchain and run native architecture tests
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
           node --version
           xcode-select --print-path
           xcodebuild -version
           xcrun --find swift
           swift --version
           xcrun --sdk macosx --show-sdk-version
-          swift test --cache-path "$PWD/.build/swift-cache" --disable-sandbox
+          swift test --package-path .. --arch "$EXPECTED_ARCH" --cache-path "$PWD/../.build/swift-cache" --disable-sandbox
+          swift test --arch "$EXPECTED_ARCH" --cache-path "$PWD/.build/swift-cache" --disable-sandbox
       - name: Build and verify architecture-specific DMG
         env:
           RELEASE_TAG: ${{ github.ref_name }}

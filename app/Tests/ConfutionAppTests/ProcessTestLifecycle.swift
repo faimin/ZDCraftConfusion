@@ -94,12 +94,24 @@ func waitForTestProcessExit(_ pid: pid_t) async throws {
 }
 
 func withACPTestClient(_ client: ACPClient, body: () async throws -> Void) async rethrows {
+    try await withACPTestClients([client], body: body)
+}
+
+/// Keep every client alive while exercising concurrency, then cancel and join
+/// them all before fixture removal, including on the overall test time limit.
+func withACPTestClients(_ clients: [ACPClient], body: () async throws -> Void) async rethrows {
     try await withTaskCancellationHandler {
         do { try await body() }
         catch {
-            await client.shutdown()
+            await shutdownACPTestClients(clients)
             throw error
         }
-        await client.shutdown()
-    } onCancel: { Task { await client.shutdown() } }
+        await shutdownACPTestClients(clients)
+    } onCancel: { Task { await shutdownACPTestClients(clients) } }
+}
+
+private func shutdownACPTestClients(_ clients: [ACPClient]) async {
+    await withTaskGroup(of: Void.self) { group in
+        for client in clients { group.addTask { await client.shutdown() } }
+    }
 }

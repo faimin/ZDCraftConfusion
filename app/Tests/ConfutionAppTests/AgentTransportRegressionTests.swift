@@ -158,35 +158,30 @@ func acpShutdownAwaitsDeathEvenWhenInputIsBlocked(blockInput: Bool) async throws
     }
 }
 
-@Test func concurrentACPClientsKeepInputAndExitWorkersAvailable() async throws {
-    let fixture = try ACPFixture()
+@Test(.timeLimit(.minutes(1)), .serialized, arguments: [0, 6])
+func concurrentACPClientsKeepInputAndExitWorkersAvailable(startupDelay: Int) async throws {
+    let fixture = try ACPFixture(startupDelay: startupDelay)
     defer { fixture.remove() }
     let clients = (0..<40).map { _ in ACPClient(cwd: fixture.root.path) { _, _ in false } }
-    let watchdog = Task {
-        try? await Task.sleep(for: .seconds(5))
-        if !Task.isCancelled {
-            await withTaskGroup(of: Void.self) { group in
-                for client in clients { group.addTask { await client.shutdown() } }
+    let python = fixture.python
+    await withACPTestClients(clients) {
+        let completed = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for client in clients {
+                group.addTask {
+                    do {
+                        _ = try await client.start(executable: python, arguments: [fixture.script.path])
+                        _ = try await client.prepareSession()
+                        return true
+                    } catch {
+                        Issue.record(error)
+                        return false
+                    }
+                }
             }
+            var completed = 0
+            for await success in group where success { completed += 1 }
+            return completed
         }
+        #expect(completed == 40, "Blocked pipe readers must not starve queued writes and waitpid workers")
     }
-    let completed = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
-        for client in clients {
-            group.addTask {
-                do {
-                    _ = try await client.start(executable: fixture.python, arguments: [fixture.script.path])
-                    _ = try await client.prepareSession()
-                    return true
-                } catch { return false }
-            }
-        }
-        var completed = 0
-        for await success in group where success { completed += 1 }
-        return completed
-    }
-    watchdog.cancel()
-    await withTaskGroup(of: Void.self) { group in
-        for client in clients { group.addTask { await client.shutdown() } }
-    }
-    #expect(completed == 40, "Blocked pipe readers must not starve queued writes and waitpid workers")
 }

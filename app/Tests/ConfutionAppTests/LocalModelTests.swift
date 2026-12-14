@@ -109,9 +109,11 @@ private func modelFixture() throws -> URL {
     #expect(result.stderr.contains("超时"))
 }
 
-@Test func processDrainsPipesWhileWritingLargeInput() async {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func processDrainsPipesWhileWritingLargeInput(startupDelay: Int) async {
     let input = String(repeating: "fixture data\n", count: 30_000)
-    let result = await ProcessRunner.run(executable: "/bin/cat", arguments: [], stdinData: Data(input.utf8), timeoutSeconds: 5)
+    let result = await ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", "/bin/sleep \(startupDelay); exec /bin/cat"],
+        stdinData: Data(input.utf8), timeoutSeconds: 0)
     #expect(result.status == 0)
     #expect(result.stdout == input)
 }

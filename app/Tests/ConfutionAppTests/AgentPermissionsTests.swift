@@ -2,11 +2,13 @@ import Foundation
 import Testing
 @testable import ConfutionApp
 
-@Test func deniedACPReadRepliesWithErrorInsteadOfBlockingAgent() async throws {
+@Test(.timeLimit(.minutes(1)), arguments: [0, 6])
+func deniedACPReadRepliesWithErrorInsteadOfBlockingAgent(startupDelay: Int) async throws {
     let fixture = try ACPFixture()
     defer { fixture.remove() }
     try #"""
-    import json, sys
+    import json, sys, time
+    time.sleep(float(sys.argv[1]))
     def send(v): print(json.dumps(v), flush=True)
     for line in sys.stdin:
         r = json.loads(line)
@@ -21,20 +23,15 @@ import Testing
         send({'id':r['id'],'result':result})
     """#.write(to: fixture.script, atomically: true, encoding: .utf8)
     let client = ACPClient(cwd: fixture.root.path, fullAccess: false) { _, _ in false }
-    _ = try await client.start(executable: fixture.python, arguments: [fixture.script.path])
-    let deadline = Task {
-        do { try await Task.sleep(for: .seconds(3)); await client.shutdown() } catch {}
+    try await withACPTestClient(client) {
+        _ = try await client.start(executable: fixture.python, arguments: [fixture.script.path, String(startupDelay)])
+        _ = try await client.runPrompt("fixture")
     }
-    var finished = false
-    do { _ = try await client.runPrompt("fixture"); finished = true } catch {}
-    deadline.cancel()
-    await client.shutdown()
-    #expect(finished)
-    let replyData = try? Data(contentsOf: fixture.root.appendingPathComponent("denied-read.json"))
-    let reply = replyData.flatMap { JSONValue(data: $0) }
-    #expect(reply?["id"] == .int(800))
-    #expect(reply?["error"]["code"] == .int(-32000))
-    #expect(reply?["result"] == .null)
+    let replyData = try Data(contentsOf: fixture.root.appendingPathComponent("denied-read.json"))
+    let reply = try #require(JSONValue(data: replyData))
+    #expect(reply["id"] == .int(800))
+    #expect(reply["error"]["code"] == .int(-32000))
+    #expect(reply["result"] == .null)
 }
 
 @MainActor @Test func concurrentPermissionsQueueAndStaleAnswersCannotApproveNextRequest() async throws {
