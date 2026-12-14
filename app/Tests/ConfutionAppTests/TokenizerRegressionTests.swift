@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import ConfutionApp
 
@@ -98,18 +99,31 @@ func tokenizerHonorsCancellationInsidePairInitializationAndMerging(byteCount: In
 
 @Test(.timeLimit(.minutes(1))) func tokenizerCancelsDuringLargeLexicalPiece() async throws {
     _ = SourceTokenizer.shared // Exclude vocabulary loading from cancellation latency.
+    let (cancellationRequests, publishCancellation) = AsyncStream<@Sendable () -> Void>.makeStream()
+    let cancelledAt = Mutex<ContinuousClock.Instant?>(nil)
     let task = Task.detached { () -> Bool in
+        // Publish the task handle before starting the computation. Fire its
+        // cancellation on a dispatch worker: a synchronous tokenizer can occupy
+        // the only cooperative worker and prevent a sleeping Task from waking.
+        var requests = cancellationRequests.makeAsyncIterator()
+        guard let cancel = await requests.next() else { return false }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20), execute: cancel)
         do {
             _ = try SourceTokenizer.shared.countCheckingCancellation(String(repeating: "a", count: 1_048_576))
             return false
         } catch is CancellationError { return true }
         catch { return false }
     }
-    try await withOwnedTestTask(task) {
-        try await Task.sleep(for: .milliseconds(20))
-        let cancelledAt = ContinuousClock.now
+    publishCancellation.yield {
+        cancelledAt.withLock { $0 = .now }
         task.cancel()
+    }
+    publishCancellation.finish()
+    try await withOwnedTestTask(task) {
         #expect(await task.value, "Cancellation must throw rather than return a partial token count")
-        if ProcessTestTiming.enabled { #expect(cancelledAt.duration(to: .now) < .seconds(2)) }
+        if ProcessTestTiming.enabled {
+            let started = try #require(cancelledAt.withLock { $0 })
+            #expect(started.duration(to: .now) < .seconds(2))
+        }
     }
 }

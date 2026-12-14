@@ -24,6 +24,15 @@ bash scripts/build-app.sh
 open Confution.app
 ```
 
+在仓库根目录使用与 CI 相同的入口验证两个 Swift 包：
+
+```sh
+bash scripts/test-macos.sh arm64
+bash scripts/test-macos.sh x86_64
+```
+
+此入口为指定架构编译并签名测试启动器，顺序运行全部测试；用例内部的并发测试保持启用。Intel 测试在 Apple Silicon 本机上需要 Rosetta。测试日志保存在两个包各自的 `.build/macos-tests/<架构>/` 中，CI 在失败时也会上传日志。
+
 在仓库根目录分别构建两种 CPU 架构：
 
 ```sh
