@@ -29,13 +29,21 @@ bash app/scripts/build-dmg.sh x86_64 3.0.0
 
 ## GitHub Actions
 
-根目录 `.github/workflows/macos-release.yml` 在分支更新、PR 和手动运行时测试、构建两个架构并保存 Actions artifacts。每个 job 在 runner 自身架构执行测试，再明确指定发行架构交叉构建。PR 只读仓库，不发布 Release。
+根目录 `.github/workflows/macos-release.yml` 在分支更新、PR 和手动运行时测试、构建两个架构并保存 Actions artifacts。仅 ARM64 job 执行单元测试；两个 job 都检查工具链，并构建、校验对应架构的 DMG。PR 只读仓库，不发布 Release。
 
 ### 手动触发
 
-工作流已经声明 `workflow_dispatch`。将包含该文件的提交推送到仓库默认分支后，在 GitHub 的 **Actions → Build macOS DMGs → Run workflow** 选择需要构建的分支，再点击运行。需要仓库写入权限且仓库已启用 Actions；工作流文件仅存在于其他分支时，默认分支上可能不显示手动入口。
+工作流已经声明 `workflow_dispatch`。将包含该文件的提交推送到仓库默认分支后，在 GitHub 的 **Actions → Build macOS DMGs → Run workflow** 选择需要构建的分支，填写 `version`（数字 `X.Y.Z`，默认 `3.0.0`），再点击运行。需要仓库写入权限且仓库已启用 Actions；工作流文件仅存在于其他分支时，默认分支上可能不显示手动入口。
 
-手动分支构建会运行测试并生成 ARM64 / x86_64 两份 DMG，可在该次运行的 **Artifacts** 中下载 `macos-arm64` 和 `macos-x86_64`。分支手动构建不创建 Release；发布到 **Assets** 仍使用下述版本标签流程。
+手动分支构建会运行 ARM64 单元测试，并按填写的版本生成 ARM64 / x86_64 两份 DMG，可在该次运行的 **Artifacts** 中下载 `macos-arm64` 和 `macos-x86_64`。分支手动构建不创建 Release；发布到 **Assets** 仍使用下述版本标签流程。
+
+也可以在仓库根目录通过 GitHub CLI 手动触发（先完成 `gh auth login`，将 `<分支名>` 替换为实际分支）：
+
+```sh
+gh workflow run macos-release.yml --ref <分支名> -f version=3.0.1
+```
+
+`version` 仅控制分支手动构建的应用版本和 DMG 文件名；标签构建始终使用标签中的版本。版本不符合数字 `X.Y.Z` 时，打包脚本会拒绝执行。
 
 准备发布后，推送 `vX.Y.Z` 标签；只有两个构建均成功，发布 job 才通过短期 `GITHUB_TOKEN` 创建 Release，将两个 DMG 及校验文件上传到 Assets。同一标签重跑会更新对应附件。仓库需允许 Actions，发布 job 具有 `contents: write` 权限，无需把 PAT 提交到源码。
 

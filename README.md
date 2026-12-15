@@ -44,7 +44,7 @@ bash app/scripts/build-dmg.sh x86_64 3.0.0
 
 ## GitHub 自动发布
 
-[工作流](.github/workflows/macos-release.yml) 在分支更新、PR 和手动触发时测试、生成双架构安装包并保存 Actions artifacts。推送 `vX.Y.Z` 标签后，两个 DMG 和校验文件自动上传到 GitHub Release 的 **Assets**；两个构建均成功才发布。
+[工作流](.github/workflows/macos-release.yml) 在分支更新、PR 和手动触发时运行 ARM64 单元测试、生成双架构安装包并保存 Actions artifacts。手动打包：进入 **Actions → Build macOS DMGs → Run workflow**，选择分支并填写 `version`（数字 `X.Y.Z`，默认 `3.0.0`）；完成后下载 `macos-arm64` 和 `macos-x86_64` artifacts。推送 `vX.Y.Z` 标签后，两个 DMG 和校验文件自动上传到 GitHub Release 的 **Assets**；两个构建均成功才发布。
 
 ```sh
 git push -u origin HEAD

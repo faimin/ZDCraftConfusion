@@ -6,6 +6,12 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'DMG version (X.Y.Z); tag builds use the tag version'
+        required: true
+        default: '3.0.0'
+        type: string
 
 permissions:
   contents: read
@@ -75,8 +81,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
           RELEASE_ARCH: ${{ matrix.arch }}
+          MANUAL_VERSION: ${{ inputs.version }}
         run: |
-          version=3.0.0
+          version="${MANUAL_VERSION:-3.0.0}"
           if [[ "$IS_TAG" == true ]]; then version="${RELEASE_TAG#v}"; fi
           bash scripts/build-dmg.sh "$RELEASE_ARCH" "$version"
       - name: Keep DMGs and checksums
